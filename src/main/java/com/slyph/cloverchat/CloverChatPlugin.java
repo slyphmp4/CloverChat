@@ -27,6 +27,7 @@ import com.slyph.cloverchat.util.ColorUtil;
 import net.kyori.adventure.text.Component;
 import org.bukkit.command.CommandSender;
 import org.bukkit.command.PluginCommand;
+import org.bukkit.configuration.InvalidConfigurationException;
 import org.bukkit.configuration.file.FileConfiguration;
 import org.bukkit.configuration.file.YamlConfiguration;
 import org.bukkit.entity.Player;
@@ -66,7 +67,7 @@ public final class CloverChatPlugin extends JavaPlugin {
     private FileConfiguration hoversConfiguration;
     private FileConfiguration autoMessagesConfiguration;
     private boolean modernChatBridgeEnabled;
-    private boolean cardboardCompatibilityMode;
+    private boolean legacyCardboardChat;
     private boolean fabricRuntime;
     private String activeLanguage = DEFAULT_LANGUAGE;
 
@@ -88,12 +89,15 @@ public final class CloverChatPlugin extends JavaPlugin {
         redisChatService = new RedisChatService(this);
 
         ChatListener chatListener = new ChatListener(this);
-        cardboardCompatibilityMode = isCardboardServer();
-        fabricRuntime = isFabricRuntime();
-        if (fabricRuntime || cardboardCompatibilityMode) {
+        boolean cardboard = isCardboardServer();
+        fabricRuntime = cardboard || isFabricRuntime();
+        // Cardboard 26.4 already calls AsyncPlayerChatEvent for player messages.
+        // A PlayerChatEvent listener would force a second, legacy dispatch.
+        legacyCardboardChat = cardboard && !CardboardChatBridge.hasVerifiedChatEvent(getServer().getBukkitVersion());
+        if (fabricRuntime) {
             modernChatBridgeEnabled = false;
             getServer().getPluginManager().registerEvents(chatListener, this);
-            if (cardboardCompatibilityMode) {
+            if (legacyCardboardChat) {
                 getServer().getPluginManager().registerEvents(new CardboardChatBridge(chatListener), this);
             }
         } else {
@@ -137,6 +141,9 @@ public final class CloverChatPlugin extends JavaPlugin {
 
     @Override
     public void onDisable() {
+        if (censorService != null) {
+            censorService.close();
+        }
         if (headMessageService != null) {
             headMessageService.clearAll();
         }
@@ -262,7 +269,11 @@ public final class CloverChatPlugin extends JavaPlugin {
     }
 
     public void reloadPluginConfiguration() {
+        if (messageAuditService != null) {
+            messageAuditService.stop();
+        }
         reloadConfig();
+        placeholderApiHooked = getServer().getPluginManager().isPluginEnabled("PlaceholderAPI");
         loadAdditionalConfigurations();
         if (chatCacheService != null) {
             chatCacheService.reload();
@@ -280,7 +291,7 @@ public final class CloverChatPlugin extends JavaPlugin {
             autoMessageService.restart();
         }
         if (messageAuditService != null) {
-            messageAuditService.restart();
+            messageAuditService.start();
         }
         if (velocityProxyChatService != null) {
             velocityProxyChatService.restart();
@@ -310,7 +321,15 @@ public final class CloverChatPlugin extends JavaPlugin {
     }
 
     private FileConfiguration loadWithDefaults(File file, String resourcePath) {
-        YamlConfiguration configuration = YamlConfiguration.loadConfiguration(file);
+        YamlConfiguration configuration = new YamlConfiguration();
+        boolean loaded = false;
+        try {
+            configuration.load(file);
+            loaded = true;
+        } catch (IOException | InvalidConfigurationException exception) {
+            getLogger().warning("Cannot read " + file.getName() + ". Using bundled defaults and leaving the file unchanged.");
+            configuration = new YamlConfiguration();
+        }
         try (InputStream inputStream = getResource(resourcePath)) {
             if (inputStream == null) {
                 return configuration;
@@ -318,9 +337,12 @@ public final class CloverChatPlugin extends JavaPlugin {
             YamlConfiguration defaults = YamlConfiguration.loadConfiguration(
                     new InputStreamReader(inputStream, StandardCharsets.UTF_8)
             );
+            boolean missingKeys = !configuration.getKeys(true).containsAll(defaults.getKeys(true));
             configuration.setDefaults(defaults);
             configuration.options().copyDefaults(true);
-            configuration.save(file);
+            if (loaded && missingKeys) {
+                configuration.save(file);
+            }
         } catch (IOException exception) {
             getLogger().warning("Failed to update " + file.getName() + ": " + exception.getMessage());
         }
@@ -409,7 +431,7 @@ public final class CloverChatPlugin extends JavaPlugin {
         String messageInspectorStatus = messageAuditService != null && messageAuditService.isEnabled() ? "Включен" : "Выключен";
         String messageInspectorProfile = messageAuditService == null ? "-" : messageAuditService.activeProfileName();
         String schedulerMode = compatScheduler != null && compatScheduler.isFolia() ? "Folia" : "Paper/Spigot";
-        String chatMode = cardboardCompatibilityMode
+        String chatMode = legacyCardboardChat
                 ? "AsyncPlayerChatEvent + PlayerChatEvent fallback"
                 : modernChatBridgeEnabled ? "AsyncChatEvent (Paper)"
                 : fabricRuntime ? "AsyncPlayerChatEvent (Fabric/Cardboard)" : "AsyncPlayerChatEvent";

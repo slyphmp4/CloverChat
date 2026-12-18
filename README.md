@@ -6,7 +6,7 @@
 
 [![Build](https://github.com/slyphmp4/CloverChat/actions/workflows/ci.yml/badge.svg?branch=master)](https://github.com/slyphmp4/CloverChat/actions/workflows/ci.yml)
 [![Release](https://img.shields.io/github/v/release/slyphmp4/CloverChat?style=flat-square)](https://github.com/slyphmp4/CloverChat/releases)
-[![API](https://img.shields.io/badge/API-1.16%20%E2%86%92%2026.2-555?style=flat-square)](https://papermc.io/)
+[![API](https://img.shields.io/badge/API-1.16%20%E2%86%92%2026.4-555?style=flat-square)](https://papermc.io/)
 [![Folia](https://img.shields.io/badge/Folia-supported-555?style=flat-square)](https://papermc.io/software/folia)
 [![Author](https://img.shields.io/badge/author-slyph-555?style=flat-square)](https://github.com/slyphmp4)
 
@@ -78,8 +78,8 @@ to the server thread, command queues are bounded, and connection failures do not
 disable local chat. Redis Pub/Sub is live delivery: messages sent during an outage
 are not queued for later playback. This is not durable message storage.
 
-CI exercises real Redis Standalone, Sentinel, Cluster and verified TLS/ACL
-connections, and starts Paper 26.2 with the shaded Redis client enabled.
+CI exercises Redis Standalone, Sentinel, Cluster and verified TLS/ACL
+connections. Each server test also connects the packaged plugin to a local Redis instance.
 The client behavior follows the [Lettuce Pub/Sub documentation](https://redis.github.io/lettuce/user-guide/pubsub/)
 and [Lettuce SSL documentation](https://redis.github.io/lettuce/advanced-usage/ssl-connections/).
 
@@ -87,20 +87,23 @@ and [Lettuce SSL documentation](https://redis.github.io/lettuce/advanced-usage/s
 
 ## Compatibility
 
-CloverChat keeps `api-version: 1.16` and its normal bytecode target at Java 11 for broad server compatibility. The project itself is built with a Java 25 toolchain, and CI also compiles the same sources against Paper 26.2.
+Build with JDK 25. CloverChat keeps `api-version: 1.16` and emits Java 11 plugin classes.
+The [Minecraft 26.4 test matrix](docs/minecraft-26.4.md) lists the exact server builds and checks.
 
 | Component | Status |
 | --- | --- |
 | Paper / compatible Bukkit implementations | Supported |
 | Paper 1.16.5 API | Main compile target |
-| Paper 26.2 API | Verified by the build |
-| Folia | Declared supported |
+| Paper 26.2 and 26.3 | API compilation and server startup |
+| Paper 26.4 | API compilation and two-client chat tests on build 71 (alpha) |
+| Fabric + Cardboard | Startup on 26.3 and two-client chat tests on Minecraft 26.4 with Cardboard 26.4.1 |
+| Folia | Declared supported, outside the server test matrix |
 | PlaceholderAPI | Optional |
 | CloverBadges | Optional |
 | Velocity | Optional, for global-chat sync |
 | Redis | Optional, Standalone / Sentinel / Cluster, ACL and TLS |
 
-Use the Java version required by your Minecraft server. Modern 26.2 servers require their modern Java runtime even though CloverChat's own main bytecode target remains Java 11.
+Use Java 25 to run the Minecraft 26.x servers listed above.
 
 ---
 
@@ -248,7 +251,7 @@ The chat hover layer can also expose message metadata and copy a message ID for 
 
 ## Message Inspector
 
-Every message can receive a stable message ID and be written to the moderation store. Staff can then retrieve the original record with:
+Local, global and group messages can be written to the moderation store. Private messages stay out of the audit database and its JSONL backups. Staff can retrieve a record by ID.
 
 ```text
 /cloverchat inspect <message_id>
@@ -261,11 +264,29 @@ Two storage modes are available:
 | Mode | Backend |
 | --- | --- |
 | `LOCAL` | SQLite file inside the CloverChat data folder |
-| `REMOTE` | MySQL through HikariCP |
+| `REMOTE` | MySQL through HikariCP and Connector/J 26.10.0, tested with MySQL 8.4 |
 
 The inspector has configurable retention, batched writes, recent-ID caching, health checks and JSONL backups. Restricted group-channel records still respect their view permission unless the moderator has `cloverchat.command.inspect.all`.
 
 ---
+
+## Advanced Censor Engine
+
+CloverChat 1.13.0 filters chat locally in Java. The same service handles local,
+global, group and private messages before formatting or forwarding. The
+Message Inspector keeps the raw input and final message for the audited
+channels. Private messages stay out of that store.
+
+Edit `plugins/CloverChat/dictionaries/custom.txt` and `exceptions.txt` in UTF-8.
+The existing `censor.words` list remains active alongside the selected categories.
+Use `/cloverchatreload confirm` and wait for `[Censor] Activated` in the console.
+A rejected reload keeps the last working rules. The plugin never overwrites
+existing dictionary files.
+
+See the [configuration and performance guide](docs/advanced-censor.md) for
+category switches, source attribution, normalization, exceptions, limits,
+benchmarks and operator checks. The adapted Russian and English lists use
+[CC BY 4.0](https://creativecommons.org/licenses/by/4.0/).
 
 ## Velocity sync
 
@@ -279,9 +300,12 @@ bungee-plugin-message-channel = true
 
 Then enable `proxy-sync` on every backend, give each server a unique `server-id`, and use the same subchannel and shared secret everywhere.
 
-The shared secret must be at least 32 characters. Prefer the `CLOVERCHAT_PROXY_SECRET` environment variable instead of committing it to `config.yml`.
+The shared secret must contain at least 32 UTF-8 bytes. Prefer the `CLOVERCHAT_PROXY_SECRET` environment variable.
 
-Incoming messages are protected by message-age checks and a deduplication cache.
+Both transports check signed view permissions on the recipient's scheduler. Each session
+retains received IDs for at least the packet lifetime plus clock skew. When all slots
+are occupied, incoming packets are dropped until an entry expires. Size
+`proxy-sync.max-dedup-entries` for the expected peak traffic over that interval.
 
 ---
 
@@ -293,6 +317,14 @@ CloverChat keeps runtime configuration split by responsibility:
 plugins/CloverChat/
 ├── config.yml
 ├── auto-messages.yml
+├── dictionaries/
+│   ├── ru-profanity.txt
+│   ├── ru-rude.txt
+│   ├── ru-insults.txt
+│   ├── en-profanity.txt
+│   ├── en-insults.txt
+│   ├── custom.txt
+│   └── exceptions.txt
 ├── langs/
 │   ├── de/
 │   │   ├── hovers.yml
@@ -356,7 +388,8 @@ On Windows:
 
 The shaded plugin is written to `build/libs/CloverChat.jar`.
 
-The normal build compiles the plugin for its broad compatibility target, while `check` additionally compiles the source set against Paper 26.2.
+The `check` task also compiles the same sources against Paper 26.2, 26.3 and 26.4.
+All server API dependencies stay outside the shaded plugin.
 
 ---
 

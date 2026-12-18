@@ -183,7 +183,7 @@ public final class PrivateMessageCommand implements CommandExecutor {
         if (lastPrivateMessageTime.size() < 1000) {
             return;
         }
-        long cutoff = now - 3600000L;
+        long cutoff = now - 86400000L;
         lastPrivateMessageTime.entrySet().removeIf(entry -> entry.getValue() < cutoff);
     }
 }

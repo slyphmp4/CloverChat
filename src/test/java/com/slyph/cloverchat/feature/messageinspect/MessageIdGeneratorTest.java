@@ -24,4 +24,12 @@ final class MessageIdGeneratorTest {
         assertEquals("server", MessageIdGenerator.sanitizeServerId("   "));
         assertEquals(24, MessageIdGenerator.sanitizeServerId("abcdefghijklmnopqrstuvwxyz").length());
     }
+
+    @Test
+    void producesInspectableIdsForPunctuationAndUnicode() {
+        for (String id : new String[]{".chat", "_", "-test", "сервер", "🚀 lobby"}) {
+            assertTrue(MessageIdGenerator.sanitizeServerId(id).matches("[A-Za-z0-9][A-Za-z0-9_.-]{0,23}"));
+            assertTrue(MessageIdGenerator.create(id).matches("[A-Za-z0-9][A-Za-z0-9_.:-]{0,79}"));
+        }
+    }
 }

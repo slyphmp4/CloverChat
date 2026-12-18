@@ -1,0 +1,15 @@
+CloverChat dictionaries
+
+The ru and en category files contain selected entries from
+Our List of Dirty, Naughty, Obscene, and Otherwise Bad Words
+© 2012–2020 Shutterstock, Inc. and contributors.
+https://github.com/LDNOOBW/List-of-Dirty-Naughty-Obscene-and-Otherwise-Bad-Words/tree/5faf2ba42d7b1c0977169ec3611df25a3c08eb13
+
+CC BY 4.0
+https://creativecommons.org/licenses/by/4.0/
+The complete license is included as dictionaries/CC-BY-4.0.txt.
+
+CloverChat selected and categorized entries, removed ambiguous terms,
+normalized spelling and added its own words and inflections. The five
+adapted category lists are distributed under CC BY 4.0. No endorsement
+is implied. The exception list and custom template are original.

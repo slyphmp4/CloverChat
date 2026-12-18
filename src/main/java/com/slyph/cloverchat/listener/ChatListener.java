@@ -35,7 +35,7 @@ import java.time.format.DateTimeFormatter;
 public final class ChatListener implements Listener {
 
     private static final Pattern LINK_PATTERN = Pattern.compile("(https?://\\S+)", Pattern.CASE_INSENSITIVE);
-    private static final Pattern MENTION_PATTERN = Pattern.compile("@([A-Za-z0-9_]{3,16})");
+    private static final Pattern MENTION_PATTERN = Pattern.compile("@([A-Za-z0-9_]{3,16})(?![A-Za-z0-9_])");
     private static final GsonComponentSerializer MESSAGE_SERIALIZER = GsonComponentSerializer.gson();
 
     private final CloverChatPlugin plugin;
@@ -135,7 +135,7 @@ public final class ChatListener implements Listener {
                 messageTime,
                 messageId
         );
-        dispatchMessage(sender, chatRoute, finalMessage);
+        dispatchMessage(sender, chatRoute, finalMessage, mentionResult.mentionedPlayers);
         if (chatRoute.mode == ChatMode.GLOBAL) {
             plugin.proxyChatSyncService().forwardGlobalMessage(sender, messageId, finalMessage);
             plugin.redisChatService().forwardGlobalMessage(sender, messageId, finalMessage);
@@ -154,7 +154,6 @@ public final class ChatListener implements Listener {
                 resolvedPrefix,
                 resolvedReputation
         ));
-        playMentionSound(mentionResult.mentionedPlayers);
     }
 
     private ChatMessageAuditRecord buildAuditRecord(
@@ -210,7 +209,8 @@ public final class ChatListener implements Listener {
         return MessageIdGenerator.sanitizeServerId(value);
     }
 
-    private void dispatchMessage(Player sender, ChatRoute chatRoute, Component message) {
+    private void dispatchMessage(Player sender, ChatRoute chatRoute, Component message, Set<UUID> mentionedPlayers) {
+        Sound mentionSound = mentionedPlayers.isEmpty() ? null : resolveMentionSound();
         double radius = plugin.configuration().getDouble("local-chat.radius", 70.0);
         double radiusSquared = radius * radius;
         Location senderLocation = sender.getLocation();
@@ -222,30 +222,29 @@ public final class ChatListener implements Listener {
                 if (!onlinePlayer.isOnline()) {
                     return;
                 }
-                if (chatRoute.mode == ChatMode.GLOBAL) {
-                    onlinePlayer.sendMessage(message);
+                UUID recipientId = onlinePlayer.getUniqueId();
+                if (chatRoute.mode == ChatMode.GROUP
+                        && !recipientId.equals(senderId)
+                        && !chatRoute.viewPermission.isBlank()
+                        && !onlinePlayer.hasPermission(chatRoute.viewPermission)) {
                     return;
                 }
-                if (chatRoute.mode == ChatMode.GROUP) {
-                    if (!onlinePlayer.getUniqueId().equals(senderId)
-                            && !chatRoute.viewPermission.isBlank()
-                            && !onlinePlayer.hasPermission(chatRoute.viewPermission)) {
+                if (chatRoute.mode == ChatMode.LOCAL) {
+                    Location receiverLocation = onlinePlayer.getLocation();
+                    if (senderWorldId == null || receiverLocation.getWorld() == null
+                            || !receiverLocation.getWorld().getUID().equals(senderWorldId)) {
                         return;
                     }
-                    onlinePlayer.sendMessage(message);
-                    return;
+                    double x = receiverLocation.getX() - senderLocation.getX();
+                    double y = receiverLocation.getY() - senderLocation.getY();
+                    double z = receiverLocation.getZ() - senderLocation.getZ();
+                    if (!(x * x + y * y + z * z <= radiusSquared)) {
+                        return;
+                    }
                 }
-                Location receiverLocation = onlinePlayer.getLocation();
-                if (senderWorldId == null
-                        || receiverLocation.getWorld() == null
-                        || !receiverLocation.getWorld().getUID().equals(senderWorldId)) {
-                    return;
-                }
-                double x = receiverLocation.getX() - senderLocation.getX();
-                double y = receiverLocation.getY() - senderLocation.getY();
-                double z = receiverLocation.getZ() - senderLocation.getZ();
-                if (x * x + y * y + z * z <= radiusSquared) {
-                    onlinePlayer.sendMessage(message);
+                onlinePlayer.sendMessage(message);
+                if (mentionSound != null && mentionedPlayers.contains(recipientId)) {
+                    onlinePlayer.playSound(mentionSound);
                 }
             });
         }
@@ -1101,7 +1100,7 @@ public final class ChatListener implements Listener {
     private MentionResult processMentions(Player sender, String text) {
         Matcher matcher = MENTION_PATTERN.matcher(text);
         String mentionFormat = plugin.messageFormat("mention.highlight-format", "&6@%mention%");
-        Set<Player> mentionedPlayers = new LinkedHashSet<>();
+        Set<UUID> mentionedPlayers = new LinkedHashSet<>();
         StringBuffer result = new StringBuffer();
 
         while (matcher.find()) {
@@ -1109,7 +1108,7 @@ public final class ChatListener implements Listener {
             Player target = findOnlinePlayer(sender, mentionName);
 
             if (target != null) {
-                mentionedPlayers.add(target);
+                mentionedPlayers.add(target.getUniqueId());
                 String replacement = mentionFormat.replace("%mention%", target.getName());
                 matcher.appendReplacement(result, Matcher.quoteReplacement(replacement));
             } else {
@@ -1137,30 +1136,15 @@ public final class ChatListener implements Listener {
         return null;
     }
 
-    private void playMentionSound(Set<Player> mentionedPlayers) {
-        if (mentionedPlayers.isEmpty()) {
-            return;
-        }
-
+    private Sound resolveMentionSound() {
         String soundKey = plugin.configuration().getString("mention.sound", "minecraft:block.note_block.pling");
         if (soundKey == null || soundKey.isBlank()) {
             soundKey = "minecraft:block.note_block.pling";
         }
-        Sound resolvedSound;
-
         try {
-            resolvedSound = Sound.sound(Key.key(soundKey), Sound.Source.PLAYER, 1.0f, 1.0f);
+            return Sound.sound(Key.key(soundKey), Sound.Source.PLAYER, 1.0f, 1.0f);
         } catch (IllegalArgumentException ignored) {
-            resolvedSound = Sound.sound(Key.key("minecraft:block.note_block.pling"), Sound.Source.PLAYER, 1.0f, 1.0f);
-        }
-        Sound sound = resolvedSound;
-
-        for (Player player : mentionedPlayers) {
-            plugin.scheduler().runEntity(player, () -> {
-                if (player.isOnline()) {
-                    player.playSound(sound);
-                }
-            });
+            return Sound.sound(Key.key("minecraft:block.note_block.pling"), Sound.Source.PLAYER, 1.0f, 1.0f);
         }
     }
 
@@ -1219,9 +1203,9 @@ public final class ChatListener implements Listener {
     private static final class MentionResult {
 
         private final String formatted;
-        private final Set<Player> mentionedPlayers;
+        private final Set<UUID> mentionedPlayers;
 
-        private MentionResult(String formatted, Set<Player> mentionedPlayers) {
+        private MentionResult(String formatted, Set<UUID> mentionedPlayers) {
             this.formatted = formatted;
             this.mentionedPlayers = mentionedPlayers;
         }

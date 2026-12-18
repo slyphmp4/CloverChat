@@ -1,7 +1,7 @@
 package com.slyph.cloverchat.feature.redis;
 
 import com.slyph.cloverchat.CloverChatPlugin;
-import com.slyph.cloverchat.feature.cache.BoundedTtlCache;
+import com.slyph.cloverchat.feature.proxysync.ProxyInbox;
 import com.slyph.cloverchat.feature.messageinspect.MessageIdGenerator;
 import com.slyph.cloverchat.feature.proxysync.ProxyPayloadCodec;
 import com.slyph.cloverchat.util.CompatScheduler;
@@ -36,11 +36,10 @@ public final class RedisChatService {
                 secret = plugin.configuration().getString("proxy-sync.shared-secret", "");
             }
             RedisSettings settings = RedisSettings.read(plugin.configuration().getConfigurationSection("proxy-sync.redis"), System::getenv);
-            Session next = new Session(settings, new ProxyPayloadCodec(secret),
+            ProxyPayloadCodec codec = new ProxyPayloadCodec(secret);
+            Session next = new Session(settings, codec,
                     MessageIdGenerator.sanitizeServerId(plugin.configuration().getString("proxy-sync.server-id", "server")),
-                    Math.max(5, Math.min(300, plugin.configuration().getLong("proxy-sync.max-message-age-seconds", 45))) * 1000L,
-                    Math.max(30, Math.min(3600, plugin.configuration().getLong("proxy-sync.dedup-cache-seconds", 120))) * 1000L,
-                    Math.max(1000, Math.min(100000, plugin.configuration().getInt("proxy-sync.max-dedup-entries", 10000))));
+                    new ProxyInbox(codec, plugin.configuration()));
             session = next;
             long retryTicks = Math.max(5, Math.min(300, plugin.configuration().getLong("proxy-sync.redis.retry-seconds", 10))) * 20L;
             retryTask = plugin.scheduler().runAsyncRepeating(() -> connect(next), 1L, retryTicks);
@@ -126,12 +125,8 @@ public final class RedisChatService {
             return;
         }
         try {
-            ProxyPayloadCodec.Payload payload = current.codec.decode(Base64.getDecoder().decode(encoded),
-                    System.currentTimeMillis(), current.maxAgeMillis);
-            if (payload == null || current.serverId.equalsIgnoreCase(payload.sourceServer())) {
-                return;
-            }
-            if (!current.seen.markIfAbsent(payload.messageId(), current.dedupMillis, Boolean.TRUE)) {
+            ProxyPayloadCodec.Payload payload = current.inbox.accept(Base64.getDecoder().decode(encoded));
+            if (payload == null) {
                 return;
             }
             Component message = serializer.deserialize(payload.componentJson());
@@ -146,7 +141,8 @@ public final class RedisChatService {
                 }
                 for (Player player : Bukkit.getOnlinePlayers()) {
                     plugin.scheduler().runEntity(player, () -> {
-                        if (session == current && !current.closed.get() && player.isOnline()) {
+                        if (session == current && !current.closed.get() && player.isOnline()
+                                && payload.canView(player::hasPermission)) {
                             player.sendMessage(delivered);
                         }
                     });
@@ -170,21 +166,17 @@ public final class RedisChatService {
         private final RedisSettings settings;
         private final ProxyPayloadCodec codec;
         private final String serverId;
-        private final long maxAgeMillis;
-        private final long dedupMillis;
-        private final BoundedTtlCache<String, Boolean> seen;
+        private final ProxyInbox inbox;
         private final AtomicBoolean closed = new AtomicBoolean();
         private final AtomicBoolean connecting = new AtomicBoolean();
         private volatile RedisTransport transport;
         private long lastWarning;
 
-        private Session(RedisSettings settings, ProxyPayloadCodec codec, String serverId, long maxAgeMillis, long dedupMillis, int limit) {
+        private Session(RedisSettings settings, ProxyPayloadCodec codec, String serverId, ProxyInbox inbox) {
             this.settings = settings;
             this.codec = codec;
             this.serverId = serverId;
-            this.maxAgeMillis = maxAgeMillis;
-            this.dedupMillis = dedupMillis;
-            seen = new BoundedTtlCache<>(limit);
+            this.inbox = inbox;
         }
     }
 }

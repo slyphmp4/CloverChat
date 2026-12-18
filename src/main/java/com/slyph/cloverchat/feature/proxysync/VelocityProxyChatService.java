@@ -12,8 +12,6 @@ import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
 import java.io.DataInputStream;
 import java.io.DataOutputStream;
-import java.util.Map;
-import java.util.concurrent.ConcurrentHashMap;
 
 public final class VelocityProxyChatService implements PluginMessageListener {
 
@@ -23,9 +21,8 @@ public final class VelocityProxyChatService implements PluginMessageListener {
 
     private final CloverChatPlugin plugin;
     private final GsonComponentSerializer serializer = GsonComponentSerializer.gson();
-    private final Map<String, Long> seenMessageIds = new ConcurrentHashMap<>();
+    private volatile ProxyInbox inbox;
     private volatile boolean active;
-    private volatile long lastCleanupEpochMillis;
     private volatile ProxyPayloadCodec codec;
 
     public VelocityProxyChatService(CloverChatPlugin plugin) {
@@ -47,12 +44,12 @@ public final class VelocityProxyChatService implements PluginMessageListener {
 
         try {
             codec = new ProxyPayloadCodec(sharedSecret);
+            inbox = new ProxyInbox(codec, plugin.configuration());
             plugin.getServer().getMessenger().registerOutgoingPluginChannel(plugin, BUNGEE_CHANNEL);
             plugin.getServer().getMessenger().registerIncomingPluginChannel(plugin, BUNGEE_CHANNEL, this);
             active = true;
         } catch (Exception exception) {
-            codec = null;
-            active = false;
+            stop();
             plugin.getLogger().warning("[ProxySync] Не удалось запустить синхронизацию: " + exception.getMessage());
         }
     }
@@ -62,7 +59,7 @@ public final class VelocityProxyChatService implements PluginMessageListener {
         plugin.getServer().getMessenger().unregisterIncomingPluginChannel(plugin, BUNGEE_CHANNEL, this);
         active = false;
         codec = null;
-        seenMessageIds.clear();
+        inbox = null;
     }
 
     public void restart() {
@@ -75,7 +72,6 @@ public final class VelocityProxyChatService implements PluginMessageListener {
             return;
         }
 
-        rememberMessageId(messageId);
         String sourceServer = getServerId();
         ProxyPayloadCodec.Payload payload = new ProxyPayloadCodec.Payload(
                 ProxyPayloadCodec.VERSION,
@@ -104,7 +100,7 @@ public final class VelocityProxyChatService implements PluginMessageListener {
         }
 
         plugin.scheduler().runEntity(carrier, () -> {
-            if (!active || !carrier.isOnline()) {
+            if (!active || codec != activeCodec || !carrier.isOnline()) {
                 return;
             }
             carrier.sendPluginMessage(plugin, BUNGEE_CHANNEL, transportData);
@@ -114,8 +110,8 @@ public final class VelocityProxyChatService implements PluginMessageListener {
 
     @Override
     public void onPluginMessageReceived(String channel, Player player, byte[] message) {
-        ProxyPayloadCodec activeCodec = codec;
-        if (!active || activeCodec == null || message == null || message.length == 0 || message.length > 32767) {
+        ProxyInbox current = inbox;
+        if (!active || current == null || message == null || message.length == 0 || message.length > 32767) {
             return;
         }
         if (!BUNGEE_CHANNEL.equalsIgnoreCase(channel) && !BUNGEE_CHANNEL_NAMESPACED.equalsIgnoreCase(channel)) {
@@ -135,36 +131,25 @@ public final class VelocityProxyChatService implements PluginMessageListener {
 
             byte[] payloadBytes = new byte[length];
             input.readFully(payloadBytes);
-            long maxAgeMillis = Math.max(5L, Math.min(
-                    plugin.configuration().getLong("proxy-sync.max-message-age-seconds", 45L),
-                    300L
-            )) * 1000L;
-            ProxyPayloadCodec.Payload payload = activeCodec.decode(payloadBytes, System.currentTimeMillis(), maxAgeMillis);
+            ProxyPayloadCodec.Payload payload = current.accept(payloadBytes);
             if (payload == null) {
                 logDebug("Rejected unsigned, expired or invalid proxy message");
                 return;
             }
 
-            if (payload.sourceServer().equalsIgnoreCase(getServerId())) {
-                return;
-            }
-            if (!rememberMessageId(payload.messageId())) {
-                return;
-            }
-
             Component component = serializer.deserialize(payload.componentJson());
             Component tagged = applyServerTag(payload.sourceServer(), component);
-            dispatchIncoming(tagged);
+            dispatchIncoming(current, payload, tagged);
             logDebug("Received global chat message id=" + payload.messageId() + " source=" + payload.sourceServer());
         } catch (Exception exception) {
             logDebug("Failed to process proxy-sync message: " + exception.getMessage());
         }
     }
 
-    private void dispatchIncoming(Component message) {
+    private void dispatchIncoming(ProxyInbox current, ProxyPayloadCodec.Payload payload, Component message) {
         for (Player onlinePlayer : Bukkit.getOnlinePlayers()) {
             plugin.scheduler().runEntity(onlinePlayer, () -> {
-                if (onlinePlayer.isOnline()) {
+                if (active && current == inbox && onlinePlayer.isOnline() && payload.canView(onlinePlayer::hasPermission)) {
                     onlinePlayer.sendMessage(message);
                 }
             });
@@ -200,46 +185,6 @@ public final class VelocityProxyChatService implements PluginMessageListener {
             return encoded.length <= 32767 ? encoded : null;
         } catch (Exception exception) {
             return null;
-        }
-    }
-
-    private boolean rememberMessageId(String messageId) {
-        if (messageId == null || !messageId.matches("[A-Za-z0-9][A-Za-z0-9_.:-]{0,79}")) {
-            return false;
-        }
-        long now = System.currentTimeMillis();
-        cleanupSeenCache(now);
-        int limit = Math.max(1000, Math.min(
-                plugin.configuration().getInt("proxy-sync.max-dedup-entries", 10000),
-                100000
-        ));
-        if (seenMessageIds.size() >= limit) {
-            removeOldestSeenMessage();
-        }
-        return seenMessageIds.putIfAbsent(messageId, now) == null;
-    }
-
-    private void cleanupSeenCache(long now) {
-        if (now - lastCleanupEpochMillis < 10000L) {
-            return;
-        }
-        lastCleanupEpochMillis = now;
-        int ttlSeconds = plugin.configuration().getInt("proxy-sync.dedup-cache-seconds", 120);
-        long ttlMillis = Math.max(30L, Math.min(ttlSeconds, 3600)) * 1000L;
-        seenMessageIds.entrySet().removeIf(entry -> now - entry.getValue() > ttlMillis);
-    }
-
-    private void removeOldestSeenMessage() {
-        String oldestId = null;
-        long oldestTime = Long.MAX_VALUE;
-        for (Map.Entry<String, Long> entry : seenMessageIds.entrySet()) {
-            if (entry.getValue() < oldestTime) {
-                oldestTime = entry.getValue();
-                oldestId = entry.getKey();
-            }
-        }
-        if (oldestId != null) {
-            seenMessageIds.remove(oldestId, oldestTime);
         }
     }
 

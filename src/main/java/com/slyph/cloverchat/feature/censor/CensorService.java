@@ -2,93 +2,111 @@ package com.slyph.cloverchat.feature.censor;
 
 import com.slyph.cloverchat.CloverChatPlugin;
 
-import java.util.ArrayList;
-import java.util.List;
-import java.util.regex.Matcher;
-import java.util.regex.Pattern;
+import java.io.IOException;
+import java.util.function.Consumer;
+import java.util.function.Supplier;
 
+/** A single writer coalesces rapid reloads. Readers never take the writer lock. */
 public final class CensorService {
+    private final DictionaryLoader loader;
+    private final Supplier<CensorSettings> settings;
+    private final Consumer<Runnable> schedule;
+    private final Consumer<String> info;
+    private final Consumer<String> warning;
 
-    private static final String INVISIBLE_OR_COLOR = "(?:(?:&(?:#[0-9A-Fa-f]{6}|[0-9A-FK-ORa-fk-or])|§(?:x(?:§[0-9A-Fa-f]){6}|[0-9A-FK-ORa-fk-or]))|[\\u200B-\\u200D\\u2060\\uFEFF])*";
-    private static final Pattern STRIP_INVISIBLE_OR_COLOR = Pattern.compile("(?:&(?:#[0-9A-Fa-f]{6}|[0-9A-FK-ORa-fk-or])|§(?:x(?:§[0-9A-Fa-f]){6}|[0-9A-FK-ORa-fk-or]))|[\\u200B-\\u200D\\u2060\\uFEFF]", Pattern.CASE_INSENSITIVE);
-
-    private final CloverChatPlugin plugin;
-    private volatile List<Pattern> patterns = List.of();
+    private volatile CensorEngine active;
+    private CensorSettings pending;
+    private boolean scheduled;
+    private boolean closed;
 
     public CensorService(CloverChatPlugin plugin) {
-        this.plugin = plugin;
-        reload();
+        this(new DictionaryLoader(plugin.getDataFolder().toPath()),
+                () -> new CensorSettings(plugin.configuration()),
+                task -> {
+                    if (plugin.scheduler().runAsync(task) == null) throw new IllegalStateException("Scheduler unavailable");
+                }, plugin.getLogger()::info, plugin.getLogger()::warning);
     }
 
-    public void reload() {
-        patterns = compilePatterns(plugin.configuration().getStringList("censor.words"));
+    CensorService(DictionaryLoader loader, Supplier<CensorSettings> settings, Consumer<Runnable> schedule,
+                  Consumer<String> info, Consumer<String> warning) {
+        this.loader = loader;
+        this.settings = settings;
+        this.schedule = schedule;
+        this.info = info;
+        this.warning = warning;
+        // Bootstrap before accepting chat. No future, join or main-thread wait for a worker.
+        CensorSettings initial = settings.get();
+        try {
+            active = loader.load(initial);
+        } catch (IOException | RuntimeException e) {
+            warning.accept("[Censor] Cannot load local files. Trying bundled defaults. " + e.getMessage());
+            try {
+                active = loader.bundled(initial);
+            } catch (IOException | RuntimeException invalidConfig) {
+                // Invalid legacy entries must not take down chat or overwrite any local files.
+                warning.accept("[Censor] Invalid censor.words. Using bundled lists only.");
+                try {
+                    active = loader.defaultsOnly(initial);
+                } catch (IOException | RuntimeException brokenJar) {
+                    throw new IllegalStateException("Cannot read bundled CloverChat dictionaries", brokenJar);
+                }
+            }
+        }
+        announce();
     }
 
     public String censor(String message) {
-        if (message == null || message.isEmpty() || !plugin.configuration().getBoolean("censor.enabled", true)) {
-            return message == null ? "" : message;
-        }
-
-        return censorWithPatterns(message, patterns);
+        return active.censor(message);
     }
 
-    static String censorWithPatterns(String message, List<Pattern> activePatterns) {
-        String result = message == null ? "" : message;
-        for (Pattern pattern : activePatterns) {
-            Matcher matcher = pattern.matcher(result);
-            StringBuffer replaced = new StringBuffer();
-            while (matcher.find()) {
-                matcher.appendReplacement(replaced, Matcher.quoteReplacement(mask(matcher.group())));
-            }
-            matcher.appendTail(replaced);
-            result = replaced.toString();
+    public void reload() {
+        CensorSettings next = settings.get();
+        synchronized (this) {
+            if (closed) return;
+            pending = next;
+            if (scheduled) return;
+            scheduled = true;
         }
-        return result;
+        try {
+            schedule.accept(this::compilePending);
+        } catch (RuntimeException error) {
+            synchronized (this) {
+                scheduled = false;
+            }
+            warning.accept("[Censor] Reload could not be scheduled. Previous rules retained.");
+        }
     }
 
-    static List<Pattern> compilePatterns(List<String> words) {
-        if (words == null || words.isEmpty()) {
-            return List.of();
-        }
-
-        List<Pattern> compiled = new ArrayList<>();
-        for (String rawWord : words) {
-            if (rawWord == null) {
-                continue;
-            }
-            String word = STRIP_INVISIBLE_OR_COLOR.matcher(rawWord.trim()).replaceAll("");
-            int[] codePoints = word.codePoints().toArray();
-            if (codePoints.length == 0 || codePoints.length > 64 || compiled.size() >= 256) {
-                continue;
-            }
-
-            StringBuilder expression = new StringBuilder("(?<![\\p{L}\\p{N}_])");
-            for (int index = 0; index < codePoints.length; index++) {
-                if (index > 0) {
-                    expression.append(INVISIBLE_OR_COLOR);
+    private void compilePending() {
+        while (true) {
+            CensorSettings next;
+            synchronized (this) {
+                if (closed || pending == null) {
+                    scheduled = false;
+                    return;
                 }
-                expression.append(Pattern.quote(new String(Character.toChars(codePoints[index]))));
+                next = pending;
+                pending = null;
             }
-            expression.append("(?![\\p{L}\\p{N}_])");
-            compiled.add(Pattern.compile(expression.toString(), Pattern.CASE_INSENSITIVE | Pattern.UNICODE_CASE));
+            try {
+                CensorEngine candidate = loader.load(next);
+                synchronized (this) {
+                    if (closed || pending != null) continue;
+                    active = candidate;
+                }
+                announce();
+            } catch (IOException | RuntimeException e) {
+                warning.accept("[Censor] Reload rejected. Previous rules retained. " + e.getMessage());
+            }
         }
-        return List.copyOf(compiled);
     }
 
-    static String mask(String value) {
-        String visible = STRIP_INVISIBLE_OR_COLOR.matcher(value == null ? "" : value).replaceAll("");
-        int[] codePoints = visible.codePoints().toArray();
-        if (codePoints.length == 0) {
-            return "";
-        }
-        if (codePoints.length <= 2) {
-            return "*".repeat(codePoints.length);
-        }
+    private void announce() {
+        info.accept("[Censor] Activated " + active.size() + " distinct entries.");
+    }
 
-        StringBuilder result = new StringBuilder();
-        result.appendCodePoint(codePoints[0]);
-        result.append("*".repeat(codePoints.length - 2));
-        result.appendCodePoint(codePoints[codePoints.length - 1]);
-        return result.toString();
+    public synchronized void close() {
+        closed = true;
+        pending = null;
     }
 }

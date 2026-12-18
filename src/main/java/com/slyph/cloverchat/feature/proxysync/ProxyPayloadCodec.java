@@ -8,6 +8,7 @@ import java.io.DataInputStream;
 import java.io.DataOutputStream;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
+import java.util.function.Predicate;
 
 public final class ProxyPayloadCodec {
 
@@ -19,7 +20,7 @@ public final class ProxyPayloadCodec {
     private static final int MAX_PERMISSION_BYTES = 255;
     private static final int MAX_COMPONENT_BYTES = 26000;
     private static final int SIGNATURE_BYTES = 32;
-    private static final long FUTURE_TOLERANCE_MILLIS = 10000L;
+    static final long FUTURE_TOLERANCE_MILLIS = 10000L;
 
     private final byte[] secret;
 
@@ -64,7 +65,7 @@ public final class ProxyPayloadCodec {
         }
         try (DataInputStream input = new DataInputStream(new ByteArrayInputStream(data))) {
             int unsignedLength = input.readInt();
-            if (unsignedLength <= 0 || unsignedLength > MAX_PACKET_BYTES - SIGNATURE_BYTES - 8) {
+            if (unsignedLength <= 0 || unsignedLength != data.length - SIGNATURE_BYTES - 8) {
                 return null;
             }
             byte[] unsigned = new byte[unsignedLength];
@@ -221,6 +222,10 @@ public final class ProxyPayloadCodec {
 
         public String viewPermission() {
             return viewPermission;
+        }
+
+        public boolean canView(Predicate<String> hasPermission) {
+            return viewPermission.isEmpty() || hasPermission.test(viewPermission);
         }
 
         public String componentJson() {

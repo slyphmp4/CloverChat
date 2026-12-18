@@ -1,0 +1,2 @@
+# Одно слово или фраза на строку. Кодировка UTF-8. Строки с # пропускаются.
+# One literal word or phrase per line. Reload with /cloverchatreload confirm.

@@ -1,10 +1,12 @@
+import org.gradle.api.attributes.java.TargetJvmVersion
+
 plugins {
     id 'java'
     id 'com.gradleup.shadow' version '9.6.1'
 }
 
 group = 'com.slyph'
-def resolvedPluginVersion = providers.gradleProperty('pluginVersion').getOrElse('1.6.0')
+def resolvedPluginVersion = providers.gradleProperty('pluginVersion').getOrElse('1.13.0')
 version = resolvedPluginVersion
 
 def versionFile = file('gradle.properties')
@@ -29,7 +31,7 @@ def writeVersion = { int major, int minor, int patch ->
 
 tasks.register('bumpPatchVersion') {
     doLast {
-        String current = providers.gradleProperty('pluginVersion').getOrElse('1.6.0')
+        String current = providers.gradleProperty('pluginVersion').getOrElse('1.13.0')
         def parts = parseVersion(current)
         writeVersion(parts[0], parts[1], parts[2] + 1)
     }
@@ -37,7 +39,7 @@ tasks.register('bumpPatchVersion') {
 
 tasks.register('bumpMinorVersion') {
     doLast {
-        String current = providers.gradleProperty('pluginVersion').getOrElse('1.6.0')
+        String current = providers.gradleProperty('pluginVersion').getOrElse('1.13.0')
         def parts = parseVersion(current)
         writeVersion(parts[0], parts[1] + 1, 0)
     }
@@ -52,66 +54,31 @@ java {
 repositories {
     mavenCentral()
     maven { url = 'https://repo.papermc.io/repository/maven-public/' }
-    maven { url = 'https://repo.extendedclip.com/content/repositories/placeholderapi/' }
+    maven { url = 'https://repo.helpch.at/releases/' }
 }
 
-configurations {
-    minecraft26_2CompileClasspath {
-        canBeConsumed = false
-        canBeResolved = true
-        extendsFrom implementation
-        attributes {
-            attribute(
-                    org.gradle.api.attributes.Usage.USAGE_ATTRIBUTE,
-                    objects.named(org.gradle.api.attributes.Usage, org.gradle.api.attributes.Usage.JAVA_API)
-            )
-            attribute(
-                    org.gradle.api.attributes.Category.CATEGORY_ATTRIBUTE,
-                    objects.named(org.gradle.api.attributes.Category, org.gradle.api.attributes.Category.LIBRARY)
-            )
-            attribute(
-                    org.gradle.api.attributes.java.TargetJvmVersion.TARGET_JVM_VERSION_ATTRIBUTE,
-                    25
-            )
-        }
-    }
-    minecraft26_3CompileClasspath {
-        canBeConsumed = false
-        canBeResolved = true
-        extendsFrom implementation
-        attributes {
-            attribute(
-                    org.gradle.api.attributes.Usage.USAGE_ATTRIBUTE,
-                    objects.named(org.gradle.api.attributes.Usage, org.gradle.api.attributes.Usage.JAVA_API)
-            )
-            attribute(
-                    org.gradle.api.attributes.Category.CATEGORY_ATTRIBUTE,
-                    objects.named(org.gradle.api.attributes.Category, org.gradle.api.attributes.Category.LIBRARY)
-            )
-            attribute(
-                    org.gradle.api.attributes.java.TargetJvmVersion.TARGET_JVM_VERSION_ATTRIBUTE,
-                    25
-            )
-        }
-    }
-}
+// Each verification target compiles the production sources against its own server API.
+// Only the legacy API is on the main compile classpath. None are packaged.
+def paperTargets = [
+        '26_2': '26.2.build.135-stable',
+        '26_3': '26.3.build.277-stable',
+        '26_4': '26.4.build.71-alpha'
+]
+def placeholderApi = 'me.clip:placeholderapi:2.12.3'
 
 dependencies {
     compileOnly 'com.destroystokyo.paper:paper-api:1.16.5-R0.1-SNAPSHOT'
-    compileOnly 'me.clip:placeholderapi:2.11.6'
-    implementation 'com.zaxxer:HikariCP:5.1.0'
-    implementation 'com.mysql:mysql-connector-j:8.4.0'
-    implementation 'com.google.protobuf:protobuf-java:3.25.9'
-    implementation 'org.xerial:sqlite-jdbc:3.46.1.3'
-    implementation 'io.lettuce:lettuce-core:7.8.0.RELEASE'
-    testImplementation 'org.junit.jupiter:junit-jupiter:5.14.4'
-    testCompileOnly 'com.destroystokyo.paper:paper-api:1.16.5-R0.1-SNAPSHOT'
-    testRuntimeOnly 'org.junit.platform:junit-platform-launcher:1.14.4'
-    testRuntimeOnly 'com.destroystokyo.paper:paper-api:1.16.5-R0.1-SNAPSHOT'
-    minecraft26_2CompileClasspath 'io.papermc.paper:paper-api:26.2.build.112-stable'
-    minecraft26_2CompileClasspath 'me.clip:placeholderapi:2.11.6'
-    minecraft26_3CompileClasspath 'io.papermc.paper:paper-api:26.3.build.256-stable'
-    minecraft26_3CompileClasspath 'me.clip:placeholderapi:2.11.6'
+    compileOnly(placeholderApi) { transitive = false }
+    implementation 'com.zaxxer:HikariCP:7.1.0'
+    implementation 'com.mysql:mysql-connector-j:26.10.0'
+    implementation 'com.google.protobuf:protobuf-java:4.37.0'
+    implementation 'org.xerial:sqlite-jdbc:3.55.0.0'
+    implementation 'io.lettuce:lettuce-core:7.9.0.RELEASE'
+    implementation platform('io.netty:netty-bom:4.2.22.Final')
+    implementation 'io.projectreactor:reactor-core:3.8.10'
+    testImplementation 'org.junit.jupiter:junit-jupiter:6.1.3'
+    testImplementation 'com.destroystokyo.paper:paper-api:1.16.5-R0.1-SNAPSHOT'
+    testRuntimeOnly 'org.junit.platform:junit-platform-launcher:6.1.3'
 }
 
 dependencyLocking {
@@ -130,24 +97,27 @@ tasks.test {
     useJUnitPlatform()
 }
 
-tasks.register('compileMinecraft26_2Java', JavaCompile) {
-    source sourceSets.main.java
-    classpath = configurations.minecraft26_2CompileClasspath
-    destinationDirectory = layout.buildDirectory.dir('classes/java/minecraft26_2')
-    javaCompiler = javaToolchains.compilerFor {
-        languageVersion = JavaLanguageVersion.of(25)
+paperTargets.each { target, apiVersion ->
+    def apiClasspath = configurations.create("minecraft${target}CompileClasspath") {
+        canBeConsumed = false
+        canBeResolved = true
+        extendsFrom configurations.implementation
+        attributes {
+            attribute(Usage.USAGE_ATTRIBUTE, objects.named(Usage, Usage.JAVA_API))
+            attribute(Category.CATEGORY_ATTRIBUTE, objects.named(Category, Category.LIBRARY))
+            attribute(TargetJvmVersion.TARGET_JVM_VERSION_ATTRIBUTE, 25)
+        }
     }
-    options.release = 25
-}
+    dependencies.add(apiClasspath.name, "io.papermc.paper:paper-api:${apiVersion}")
+    dependencies.add(apiClasspath.name, placeholderApi) { transitive = false }
 
-tasks.register('compileMinecraft26_3Java', JavaCompile) {
-    source sourceSets.main.java
-    classpath = configurations.minecraft26_3CompileClasspath
-    destinationDirectory = layout.buildDirectory.dir('classes/java/minecraft26_3')
-    javaCompiler = javaToolchains.compilerFor {
-        languageVersion = JavaLanguageVersion.of(25)
+    def compileTarget = tasks.register("compileMinecraft${target}Java", JavaCompile) {
+        source sourceSets.main.java
+        classpath = apiClasspath
+        destinationDirectory = layout.buildDirectory.dir("classes/java/minecraft${target}")
+        options.release = 25
     }
-    options.release = 25
+    tasks.check { dependsOn compileTarget }
 }
 
 processResources {
@@ -182,6 +152,12 @@ tasks.build {
     dependsOn tasks.shadowJar
 }
 
-tasks.check {
-    dependsOn tasks.compileMinecraft26_2Java, tasks.compileMinecraft26_3Java
+tasks.register('censorBenchmark', JavaExec) {
+    group = 'verification'
+    description = 'Compare the 1.12.0 and current censor on a deterministic chat corpus'
+    dependsOn testClasses
+    classpath = sourceSets.test.runtimeClasspath
+    mainClass = 'com.slyph.cloverchat.feature.censor.CensorBenchmark'
+    maxHeapSize = '256m'
+    jvmArgs '-Xms128m', '-XX:ActiveProcessorCount=2'
 }
