@@ -1,0 +1,36 @@
+name: Check 26.4 dependencies
+on:
+  push:
+    branches: [codex/cloverchat-minecraft-26.4]
+permissions:
+  contents: read
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Check published artifacts
+        run: |
+          python3 - <<'PY'
+          import json, urllib.request as req, xml.etree.ElementTree as ET, concurrent.futures
+          def data(url):
+              return req.urlopen(req.Request(url,headers={'User-Agent':'CloverChat-CI/1.12.0 (slyphmp4@users.noreply.github.com)'}),timeout=15).read()
+          def report(path):
+              try:
+                  if path.startswith('26.'):
+                      builds = json.loads(data('https://fill.papermc.io/v3/projects/paper/versions/'+path+'/builds'))
+                      print(path,[(b['id'],b['channel']) for b in builds[:3]])
+                      return
+                  xml = data((path if path.startswith('https') else 'https://repo.maven.apache.org/maven2/'+path)+'/maven-metadata.xml')
+                  versions = [v.text for v in ET.fromstring(xml).findall('.//version')]
+                  print(path,versions[-8:])
+              except Exception as e:
+                  print(path,e)
+          with concurrent.futures.ThreadPoolExecutor(4) as pool:
+              list(pool.map(report, [
+                  '26.4','26.3','26.2','https://repo.helpch.at/releases/me/clip/placeholderapi',
+                  'com/zaxxer/HikariCP','com/mysql/mysql-connector-j','com/google/protobuf/protobuf-java',
+                  'org/xerial/sqlite-jdbc','io/lettuce/lettuce-core','io/netty/netty-bom','io/projectreactor/reactor-core',
+                  'com/gradleup/shadow/shadow-gradle-plugin','org/junit/jupiter/junit-jupiter','org/slf4j/slf4j-api'
+              ]))
+          PY
