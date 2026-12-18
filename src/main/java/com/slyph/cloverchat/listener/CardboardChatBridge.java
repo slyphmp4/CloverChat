@@ -14,6 +14,11 @@ public final class CardboardChatBridge implements Listener {
         this.chatListener = chatListener;
     }
 
+    public static boolean hasVerifiedChatEvent(String apiVersion) {
+        return apiVersion != null && (apiVersion.equals("26.4") || apiVersion.startsWith("26.4.")
+                || apiVersion.startsWith("26.4-"));
+    }
+
     @EventHandler(priority = EventPriority.HIGHEST, ignoreCancelled = true)
     public void onPlayerChat(PlayerChatEvent event) {
         event.setCancelled(true);

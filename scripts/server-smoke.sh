@@ -4,6 +4,12 @@ set -Eeuo pipefail
 root="$1"
 version="$2"
 platform="$3"
+db_profile=LOCAL-SQLITE
+db_mode=LOCAL
+if [[ ${CLOVERCHAT_TEST_DATABASE:-sqlite} == mysql ]]; then
+  db_profile=REMOTE-MYSQL
+  db_mode=REMOTE
+fi
 plugin_version="$(sed -n 's/^pluginVersion=//p' gradle.properties)"
 mkdir -p "$root/plugins/CloverChat"
 cp build/libs/CloverChat.jar "$root/plugins/CloverChat.jar"
@@ -23,6 +29,15 @@ group-chat:
       view-permission: "cloverchat.test.restricted"
 message-inspector:
   enabled: true
+  database:
+    mode: $db_mode
+    remote:
+      host: 127.0.0.1
+      port: 13306
+      username: clover
+      password: fixture-only
+      database: cloverchat
+      ssl-mode: REQUIRED
   writer:
     flush-interval-ticks: 1200
     batch-size: 10
@@ -88,12 +103,45 @@ wait_for() {
 wait_for 'Done (' 1 240
 grep -Fq "[CloverChat] Enabling CloverChat v$plugin_version" "$log"
 wait_for '[Redis] Connected: STANDALONE' 1 30
-wait_for '[MessageInspector] Database connection is ready (LOCAL-SQLITE)' 1 20
+wait_for "[MessageInspector] Database connection is ready ($db_profile)" 1 20
 if [[ $version == 26.4 ]]; then
+  if [[ $platform == cardboard ]]; then
+    grep -Fq 'AsyncPlayerChatEvent (Fabric/Cardboard)' "$log"
+    if grep -Eq '\[CloverChat\].*org\.bukkit\.event\.player\.PlayerChatEvent' "$log"; then
+      echo 'Legacy chat listener registered on Cardboard 26.4' >&2
+      exit 1
+    fi
+  fi
   python3 -u scripts/chat-smoke.py
   printf 'cloverchatreload confirm\n' >&3
   wait_for '[Redis] Connected: STANDALONE' 2 30
-  wait_for '[MessageInspector] Database connection is ready (LOCAL-SQLITE)' 2 20
+  wait_for "[MessageInspector] Database connection is ready ($db_profile)" 2 20
+  # With a 60-second flush interval these 11 rows must span two batches on reload.
+  if [[ $db_mode == REMOTE ]]; then
+    docker exec -e MYSQL_PWD=fixture-only cloverchat-mysql mysql -uclover -NB -r cloverchat \
+      -e 'SELECT JSON_ARRAY(chat_mode,raw_input,view_permission) FROM cloverchat_message_audit' > "$root/rows.jsonl"
+  fi
+  python3 - "$root" "$db_mode" <<'PY'
+import json, pathlib, sqlite3, sys
+root = pathlib.Path(sys.argv[1])
+plugin = root / "plugins/CloverChat"
+if sys.argv[2] == "REMOTE":
+    rows = [tuple(json.loads(line)) for line in (root / "rows.jsonl").read_text().splitlines()]
+else:
+    path = plugin / "storage/message-inspector.db"
+    with sqlite3.connect(path.as_uri() + "?mode=ro", uri=True) as db:
+        rows = db.execute("SELECT chat_mode,raw_input,view_permission FROM cloverchat_message_audit").fetchall()
+assert len(rows) == 11, rows
+assert {row[1] for row in rows if row[1].startswith('AuditBatch')} == {f'AuditBatch{n}' for n in range(8)}, rows
+assert {row[0] for row in rows} == {"GLOBAL", "LOCAL", "GROUP"}, rows
+assert ("GLOBAL", "!GlobalCheck 🍀", "") in rows, rows
+assert all("PrivateCheck" not in row[1] for row in rows), rows
+assert ("GROUP", "@test RestrictedCheck @CloverTwo", "cloverchat.test.restricted") in rows, rows
+backups = [json.loads(line)["message_raw"] for f in (plugin / "backups/message-inspector").glob("*.jsonl")
+           for line in f.read_text().splitlines()]
+assert sorted(backups) == sorted(row[1] for row in rows), backups
+print(sys.argv[2], "audit and JSONL backup verified after reload")
+PY
 fi
 printf 'stop\n' >&3
 wait "$pid"
@@ -101,19 +149,6 @@ grep -Fq "[CloverChat] Disabling CloverChat v$plugin_version" "$log"
 if grep -Eiq 'Error occurred while (loading|enabling|disabling) CloverChat|Could not load.*CloverChat|NoClassDefFoundError|NoSuchMethodError|AbstractMethodError|UnsupportedClassVersionError|LinkageError|\[CloverChat\].*(generated an exception|Message audit .*failed)' "$log"; then
   exit 1
 fi
-if [[ $version == 26.4 ]]; then
-  python3 - "$root/plugins/CloverChat/storage/message-inspector.db" <<'PY'
-import sqlite3, sys
-with sqlite3.connect("file:" + sys.argv[1] + "?mode=ro", uri=True) as db:
-    rows = db.execute("SELECT chat_mode,raw_input,view_permission FROM cloverchat_message_audit").fetchall()
-    assert len(rows) == 11, rows
-    assert {row[1] for row in rows if row[1].startswith('AuditBatch')} == {f'AuditBatch{n}' for n in range(8)}, rows
-    assert {row[0] for row in rows} == {"GLOBAL", "LOCAL", "GROUP"}, rows
-    assert all("PrivateCheck" not in row[1] for row in rows), rows
-    assert ("GROUP", "@test RestrictedCheck @CloverTwo", "cloverchat.test.restricted") in rows, rows
-print("SQLite audit verified after reload and shutdown")
-PY
-fi
-grep -E '\[CloverChat\] (Enabling|Disabling)|\[Redis\] Connected|\[MessageInspector\] Database|Done \(' "$log"
+grep -E '\[CloverChat\] (Enabling|Disabling)|\[Redis\] Connected|\[MessageInspector\] Database|Done \(|Чат режим' "$log"
 trap - EXIT
 exec 3>&-

@@ -66,7 +66,7 @@ public final class CloverChatPlugin extends JavaPlugin {
     private FileConfiguration hoversConfiguration;
     private FileConfiguration autoMessagesConfiguration;
     private boolean modernChatBridgeEnabled;
-    private boolean cardboardCompatibilityMode;
+    private boolean legacyCardboardChat;
     private boolean fabricRuntime;
     private String activeLanguage = DEFAULT_LANGUAGE;
 
@@ -88,12 +88,15 @@ public final class CloverChatPlugin extends JavaPlugin {
         redisChatService = new RedisChatService(this);
 
         ChatListener chatListener = new ChatListener(this);
-        cardboardCompatibilityMode = isCardboardServer();
-        fabricRuntime = isFabricRuntime();
-        if (fabricRuntime || cardboardCompatibilityMode) {
+        boolean cardboard = isCardboardServer();
+        fabricRuntime = cardboard || isFabricRuntime();
+        // Cardboard 26.4 already calls AsyncPlayerChatEvent for player messages.
+        // A PlayerChatEvent listener would force a second, legacy dispatch.
+        legacyCardboardChat = cardboard && !CardboardChatBridge.hasVerifiedChatEvent(getServer().getBukkitVersion());
+        if (fabricRuntime) {
             modernChatBridgeEnabled = false;
             getServer().getPluginManager().registerEvents(chatListener, this);
-            if (cardboardCompatibilityMode) {
+            if (legacyCardboardChat) {
                 getServer().getPluginManager().registerEvents(new CardboardChatBridge(chatListener), this);
             }
         } else {
@@ -413,7 +416,7 @@ public final class CloverChatPlugin extends JavaPlugin {
         String messageInspectorStatus = messageAuditService != null && messageAuditService.isEnabled() ? "Включен" : "Выключен";
         String messageInspectorProfile = messageAuditService == null ? "-" : messageAuditService.activeProfileName();
         String schedulerMode = compatScheduler != null && compatScheduler.isFolia() ? "Folia" : "Paper/Spigot";
-        String chatMode = cardboardCompatibilityMode
+        String chatMode = legacyCardboardChat
                 ? "AsyncPlayerChatEvent + PlayerChatEvent fallback"
                 : modernChatBridgeEnabled ? "AsyncChatEvent (Paper)"
                 : fabricRuntime ? "AsyncPlayerChatEvent (Fabric/Cardboard)" : "AsyncPlayerChatEvent";

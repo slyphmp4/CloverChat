@@ -71,8 +71,6 @@ class Client:
                     raise RuntimeError(f"Unexpected login packet {kind}: {data[:160]!r}")
             while True:
                 kind, data = await self.receive()
-                if kind not in (7, 13, 14):
-                    print(self.name, "config", kind, len(data))
                 if kind == 2:
                     raise RuntimeError(f"Configuration disconnect: {data[:256]!r}")
                 if kind == 15:  # request known packs
@@ -123,9 +121,11 @@ async def exercise():
         clients = [group.create_task(c.run()) for c in (one, two)]
         await asyncio.gather(one.ready.wait(), two.ready.wait())
         await asyncio.sleep(1)
-        one.chat("LocalCheck")
-        one.chat("!GlobalCheck")
+        sounds = two.sounds
+        one.chat("LocalCheck @CloverTwo")
+        one.chat("!GlobalCheck 🍀")
         await asyncio.sleep(1)
+        assert two.sounds > sounds, "A delivered mention did not play a sound"
         sounds = two.sounds
         one.chat("@test RestrictedCheck @CloverTwo")
         await asyncio.sleep(1)

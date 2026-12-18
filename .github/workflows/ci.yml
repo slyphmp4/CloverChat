@@ -111,11 +111,13 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        platform: [paper, cardboard]
-        minecraft: ['26.3', '26.4']
         include:
-          - platform: paper
-            minecraft: '26.2'
+          - {platform: paper, minecraft: '26.2', database: sqlite}
+          - {platform: paper, minecraft: '26.3', database: sqlite}
+          - {platform: cardboard, minecraft: '26.3', database: sqlite}
+          - {platform: paper, minecraft: '26.4', database: sqlite}
+          - {platform: cardboard, minecraft: '26.4', database: sqlite}
+          - {platform: paper, minecraft: '26.4', database: mysql}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
@@ -134,8 +136,27 @@ jobs:
           docker run -d --name cloverchat-redis -p 127.0.0.1:16379:16379 \
             redis:7.4-alpine@sha256:858f009f9709ce576febc734aa78b8f6d624b82571f9ddb6bda4377c833b3499 \
             redis-server --port 16379 --user default off --user clover on '>test-only-password' '~*' '&cloverchat:test:*' '+@all'
+      - name: Start isolated MySQL 8.4
+        if: matrix.database == 'mysql'
+        run: |
+          docker run -d --name cloverchat-mysql -p 127.0.0.1:13306:3306 \
+            -e MYSQL_RANDOM_ROOT_PASSWORD=yes -e MYSQL_DATABASE=cloverchat \
+            -e MYSQL_USER=clover -e MYSQL_PASSWORD=fixture-only \
+            mysql:8.4@sha256:2eefa37102820b382a2655dd5f0d3c237dc9e7101881cf8606f0552b134676ac
+          for attempt in {1..60}; do
+            if docker exec -e MYSQL_PWD=fixture-only cloverchat-mysql \
+              mysql -h127.0.0.1 -uclover cloverchat -e 'SELECT VERSION()' 2>/dev/null; then
+              exit 0
+            fi
+            sleep 1
+          done
+          exit 1
       - name: Test server
+        env:
+          CLOVERCHAT_TEST_DATABASE: ${{ matrix.database }}
         run: bash scripts/${{ matrix.platform }}-smoke.sh ${{ matrix.minecraft }}
-      - name: Stop Redis
+      - name: Stop fixtures
         if: always()
-        run: docker rm -f cloverchat-redis || true
+        run: |
+          docker rm -f cloverchat-redis || true
+          if [[ '${{ matrix.database }}' == mysql ]]; then docker rm -f cloverchat-mysql || true; fi
