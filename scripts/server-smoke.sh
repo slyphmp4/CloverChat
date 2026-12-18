@@ -67,6 +67,7 @@ view-distance=2
 simulation-distance=2
 difficulty=peaceful
 level-type=minecraft:flat
+generator-settings={"biome":"minecraft:plains","layers":[{"block":"minecraft:bedrock","height":1},{"block":"minecraft:dirt","height":2},{"block":"minecraft:grass_block","height":1}]}
 EOF
 # Offline UUIDs for the only two test clients on the loopback interface.
 cat > "$root/whitelist.json" <<'EOF'
@@ -113,20 +114,34 @@ if [[ $version == 26.4 ]]; then
     fi
   fi
   python3 -u scripts/chat-smoke.py
+  # A malformed localization on the disposable server must survive a reload unchanged.
+  lang="$root/plugins/CloverChat/langs/en"
+  printf 'malformed: [\n' > "$root/invalid.yml"
+  cp "$root/invalid.yml" "$lang/hovers.yml"
+  printf '\n# Local customization\n' >> "$lang/messages.yml"
+  cp "$lang/messages.yml" "$root/messages-before.yml"
   printf 'cloverchatreload confirm\n' >&3
   wait_for '[Redis] Connected: STANDALONE' 2 30
   wait_for "[MessageInspector] Database connection is ready ($db_profile)" 2 20
+  grep -Fq 'Cannot read hovers.yml' "$log"
+  cmp "$root/invalid.yml" "$lang/hovers.yml"
+  cmp "$root/messages-before.yml" "$lang/messages.yml"
+  echo "Localization files preserved after reload"
   # With a 60-second flush interval these 11 rows must span two batches on reload.
   if [[ $db_mode == REMOTE ]]; then
-    docker exec -e MYSQL_PWD=fixture-only cloverchat-mysql mysql -uclover -NB -r cloverchat \
-      -e 'SELECT JSON_ARRAY(chat_mode,raw_input,view_permission) FROM cloverchat_message_audit' > "$root/rows.jsonl"
+    docker exec -e MYSQL_PWD=fixture-only cloverchat-mysql mysql --default-character-set=utf8mb4 -uclover -NB -r cloverchat \
+      -e 'SELECT JSON_ARRAY(chat_mode,raw_input,view_permission,HEX(raw_input)) FROM cloverchat_message_audit' > "$root/rows.jsonl"
   fi
   python3 - "$root" "$db_mode" <<'PY'
 import json, pathlib, sqlite3, sys
 root = pathlib.Path(sys.argv[1])
 plugin = root / "plugins/CloverChat"
 if sys.argv[2] == "REMOTE":
-    rows = [tuple(json.loads(line)) for line in (root / "rows.jsonl").read_text().splitlines()]
+    rows = []
+    for line in (root / "rows.jsonl").read_text(encoding="utf-8").splitlines():
+        mode, message, permission, encoded = json.loads(line)
+        assert message.encode("utf-8") == bytes.fromhex(encoded), (message, encoded)
+        rows.append((mode, message, permission))
 else:
     path = plugin / "storage/message-inspector.db"
     with sqlite3.connect(path.as_uri() + "?mode=ro", uri=True) as db:

@@ -12,6 +12,7 @@ import java.io.IOException;
 import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
+import java.nio.file.InvalidPathException;
 import java.nio.file.LinkOption;
 import java.nio.file.Path;
 import java.nio.file.StandardOpenOption;
@@ -690,6 +691,9 @@ public final class MessageAuditService {
             configuredPath = "storage/message-inspector.db";
         }
         File file = resolveConfinedPath(configuredPath, "storage/message-inspector.db");
+        if (file == null) {
+            throw new IllegalStateException("No safe SQLite path in the CloverChat data folder");
+        }
         File parent = file.getParentFile();
         if (parent != null && !parent.exists()) {
             parent.mkdirs();
@@ -699,19 +703,38 @@ public final class MessageAuditService {
 
     private File resolveConfinedPath(String configuredPath, String fallbackPath) {
         try {
-            File baseFolder = plugin.getDataFolder().getCanonicalFile();
-            if (!baseFolder.exists()) {
-                baseFolder.mkdirs();
-            }
-            File candidate = new File(baseFolder, configuredPath).getCanonicalFile();
-            Path basePath = baseFolder.toPath();
-            if (candidate.toPath().startsWith(basePath)) {
+            Path base = plugin.getDataFolder().toPath().toRealPath();
+            File candidate = confinedFile(base, configuredPath);
+            if (candidate != null) {
                 return candidate;
             }
-            plugin.getLogger().warning("[MessageInspector] Путь вне папки CloverChat отклонён: " + configuredPath);
-            return new File(baseFolder, fallbackPath).getCanonicalFile();
+            logBackupError("Unsafe audit path rejected. Checking default path.");
+            return confinedFile(base, fallbackPath);
         } catch (IOException exception) {
-            return new File(plugin.getDataFolder(), fallbackPath).getAbsoluteFile();
+            logBackupError("Cannot resolve the CloverChat data folder: " + exception.getMessage());
+            return null;
+        }
+    }
+
+    static File confinedFile(Path base, String name) {
+        // SQLite uses forward slashes even on Windows, and treats '?' as the start of JDBC options.
+        if (name.indexOf('?') >= 0) {
+            return null;
+        }
+        try {
+            Path candidate = base.resolve(name.replace('\\', '/')).normalize();
+            if (base.equals(candidate) || !candidate.startsWith(base)) {
+                return null;
+            }
+            // Check even dangling links, including those under the default backup directory.
+            for (Path path = candidate; !path.equals(base); path = path.getParent()) {
+                if (Files.isSymbolicLink(path)) {
+                    return null;
+                }
+            }
+            return candidate.toFile();
+        } catch (InvalidPathException exception) {
+            return null;
         }
     }
 
@@ -895,6 +918,9 @@ public final class MessageAuditService {
                 folder == null || folder.isBlank() ? "backups/message-inspector" : folder,
                 "backups/message-inspector"
         );
+        if (backupFolder == null) {
+            return false;
+        }
         if (!backupFolder.exists() && !backupFolder.mkdirs()) {
             logBackupError("Message audit backup folder is not available: " + backupFolder.getAbsolutePath());
             return false;
@@ -973,6 +999,9 @@ public final class MessageAuditService {
                 folder == null || folder.isBlank() ? "backups/message-inspector" : folder,
                 "backups/message-inspector"
         );
+        if (backupFolder == null) {
+            return;
+        }
         File[] files = backupFolder.listFiles(file -> file.isFile()
                 && !Files.isSymbolicLink(file.toPath())
                 && file.getName().matches("messages-[0-9]{4}-[0-9]{2}-[0-9]{2}(-[0-9]+)?[.]jsonl"));

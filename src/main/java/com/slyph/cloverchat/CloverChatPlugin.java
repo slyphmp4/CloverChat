@@ -27,6 +27,7 @@ import com.slyph.cloverchat.util.ColorUtil;
 import net.kyori.adventure.text.Component;
 import org.bukkit.command.CommandSender;
 import org.bukkit.command.PluginCommand;
+import org.bukkit.configuration.InvalidConfigurationException;
 import org.bukkit.configuration.file.FileConfiguration;
 import org.bukkit.configuration.file.YamlConfiguration;
 import org.bukkit.entity.Player;
@@ -317,7 +318,15 @@ public final class CloverChatPlugin extends JavaPlugin {
     }
 
     private FileConfiguration loadWithDefaults(File file, String resourcePath) {
-        YamlConfiguration configuration = YamlConfiguration.loadConfiguration(file);
+        YamlConfiguration configuration = new YamlConfiguration();
+        boolean loaded = false;
+        try {
+            configuration.load(file);
+            loaded = true;
+        } catch (IOException | InvalidConfigurationException exception) {
+            getLogger().warning("Cannot read " + file.getName() + ". Using bundled defaults and leaving the file unchanged.");
+            configuration = new YamlConfiguration();
+        }
         try (InputStream inputStream = getResource(resourcePath)) {
             if (inputStream == null) {
                 return configuration;
@@ -325,9 +334,12 @@ public final class CloverChatPlugin extends JavaPlugin {
             YamlConfiguration defaults = YamlConfiguration.loadConfiguration(
                     new InputStreamReader(inputStream, StandardCharsets.UTF_8)
             );
+            boolean missingKeys = !configuration.getKeys(true).containsAll(defaults.getKeys(true));
             configuration.setDefaults(defaults);
             configuration.options().copyDefaults(true);
-            configuration.save(file);
+            if (loaded && missingKeys) {
+                configuration.save(file);
+            }
         } catch (IOException exception) {
             getLogger().warning("Failed to update " + file.getName() + ": " + exception.getMessage());
         }

@@ -4,23 +4,30 @@ CloverChat/
         workflows/
             ci.yml
             pre-release.yml
+            publish-v1.11.0.yml
             release.yml
     .gitignore
     build.gradle
     docs/
+        minecraft-26.3.md
+        minecraft-26.4.md
         project-structure.txt
-    gradle.lockfile
-    gradle.properties
     gradle/
         verification-metadata.xml
         wrapper/
             gradle-wrapper.jar
             gradle-wrapper.properties
+    gradle.lockfile
+    gradle.properties
     gradlew
     gradlew.bat
     README.md
     scripts/
+        cardboard-smoke.sh
+        chat-smoke.py
+        paper-smoke.sh
         redis-fixture.sh
+        server-smoke.sh
     settings.gradle
     src/
         main/
@@ -59,6 +66,7 @@ CloverChat/
                                     MessageStyleColorParser.java
                                     MessageStyleService.java
                                 proxysync/
+                                    ProxyInbox.java
                                     ProxyPayloadCodec.java
                                     VelocityProxyChatService.java
                                 redis/
@@ -102,6 +110,8 @@ CloverChat/
                 com/
                     slyph/
                         cloverchat/
+                            command/
+                                CloverChatCommandTest.java
                             feature/
                                 cache/
                                     BoundedTtlCacheTest.java
@@ -111,12 +121,17 @@ CloverChat/
                                 headmessage/
                                     HeadMessagePolicyTest.java
                                 messageinspect/
+                                    MessageAuditPathTest.java
                                     MessageIdGeneratorTest.java
                                 messagestyle/
                                     GradientColorInterpolatorTest.java
                                     MessageStyleColorParserTest.java
                                 proxysync/
+                                    ProxyInboxTest.java
                                     ProxyPayloadCodecTest.java
                                 redis/
                                     RedisSettingsTest.java
                                     RedisTransportIntegrationTest.java
+                            listener/
+                                CardboardChatBridgeTest.java
+                                ModernChatBridgeTest.java
