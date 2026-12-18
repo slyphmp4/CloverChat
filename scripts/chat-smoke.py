@@ -2,6 +2,7 @@
 import asyncio
 import io
 import struct
+import sys
 import time
 import uuid
 
@@ -126,16 +127,30 @@ async def exercise():
         clients = [group.create_task(c.run()) for c in (one, two)]
         await asyncio.gather(one.ready.wait(), two.ready.wait())
         await asyncio.sleep(1)
-        one.chat("LocalCheck @CloverTwo")
-        one.chat("!GlobalCheck 🍀")
+        if "--reloaded" in sys.argv:
+            one.chat("ReloadCheck CloverReload AllowedRule")
+            for _ in range(40):
+                if two.count(b"ReloadCheck"):
+                    break
+                await asyncio.sleep(0.1)
+            for client in (one, two):
+                assert client.count(b"C**********d") == 1
+                assert client.count(b"CloverReload") == 0
+                assert client.count(b"AllowedRule") == 1
+            for task in clients:
+                task.cancel()
+            print("Live custom dictionary and whitelist verified after reload")
+            return
+        one.chat("LocalCheck @CloverTwo д&cу\u200bрак LegacyRule")
+        one.chat("!GlobalCheck 🍀 pizdec")
         for _ in range(50):
             if two.mention_sounds and two.count(b"GlobalCheck"):
                 break
             await asyncio.sleep(0.1)
         assert two.mention_sounds == 1, ("Delivered mention sound count", two.mention_sounds)
-        one.chat("@test RestrictedCheck @CloverTwo")
+        one.chat("@test RestrictedCheck @CloverTwo б.л.я.т.ь")
         await asyncio.sleep(1)
-        one.send(7, string("m CloverTwo PrivateCheck"))
+        one.send(7, string("m CloverTwo PrivateCheck durak"))
         one.send(7, string("m CloverTwo CooldownCheck"))
         await asyncio.sleep(1)
         for marker, expected in [(b"LocalCheck", (1, 1)), (b"GlobalCheck", (1, 1)),
@@ -144,6 +159,13 @@ async def exercise():
             counts = one.count(marker), two.count(marker)
             print(marker, counts)
             assert counts == expected, (marker, counts, [p[:160] for p in two.messages[-5:]])
+        for client in (one, two):
+            for expected in ["д***к", "L********e", "p****c", "d***k"]:
+                assert client.count(expected.encode()) == 1, (client.name, expected, client.messages[-3:])
+            for raw in ["LegacyRule", "pizdec", "durak"]:
+                assert client.count(raw.encode()) == 0, (client.name, raw)
+        assert one.count("б***ь".encode()) == 1 and two.count("б***ь".encode()) == 0
+        print("Censor verified in local, global, restricted and private chat")
         # Force more than one 10-record writer batch before the reload.
         for n in range(8):
             two.chat(f"AuditBatch{n}")
