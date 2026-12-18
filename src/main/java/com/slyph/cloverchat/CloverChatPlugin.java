@@ -141,6 +141,9 @@ public final class CloverChatPlugin extends JavaPlugin {
 
     @Override
     public void onDisable() {
+        if (censorService != null) {
+            censorService.close();
+        }
         if (headMessageService != null) {
             headMessageService.clearAll();
         }

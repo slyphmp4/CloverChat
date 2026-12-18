@@ -7,6 +7,7 @@ on:
   pull_request:
     branches:
       - master
+      - codex/cloverchat-minecraft-26.4
 
 permissions:
   contents: read
@@ -67,7 +68,18 @@ jobs:
           echo "CLOVERCHAT_REDIS_TEST_TRUSTSTORE=$FIXTURE/truststore.p12" >> "$GITHUB_ENV"
 
       - name: Build
-        run: ./gradlew build --no-daemon --dependency-verification=strict
+        run: ./gradlew build censorBenchmark --no-daemon --dependency-verification=strict
+
+      - name: Print test failures
+        if: failure()
+        run: |
+          python3 - <<'PY'
+          import glob, xml.etree.ElementTree as ET
+          for file in glob.glob('build/test-results/test/TEST-*.xml'):
+              for test in ET.parse(file).iter('testcase'):
+                  for failure in test.findall('failure'):
+                      print(test.attrib['name'], failure.get('message', '')[:500])
+          PY
 
       - name: Prepare Build Metadata
         shell: bash
