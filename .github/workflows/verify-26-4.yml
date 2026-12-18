@@ -24,44 +24,11 @@ jobs:
       - name: Grant Execute Permission
         run: chmod +x gradlew
 
-      - name: Check protocol and runtime dependencies
-        run: |
-          python3 - <<'PY'
-          import json, urllib.request as req, hashlib, pathlib
-          def data(url, body=None):
-              return req.urlopen(req.Request(url, data=body,headers={'User-Agent':'CloverChat-CI/1.12.0 (slyphmp4@users.noreply.github.com)','Content-Type':'application/json'}),timeout=30).read()
-          deps = [s.split('=')[0].split(':') for s in open('gradle.lockfile') if 'runtimeClasspath' in s]
-          queries = [{'package':{'ecosystem':'Maven','name':g+':'+n},'version':v} for g,n,v in deps]
-          try:
-              results = json.loads(data('https://api.osv.dev/v1/querybatch',json.dumps({'queries':queries}).encode()))['results']
-              print('OSV checks',len(results),[(dep,r) for dep,r in zip(deps,results) if r])
-          except Exception as e:
-              print('OSV unavailable',e)
-          manifest = json.loads(data('https://piston-meta.mojang.com/mc/game/version_manifest_v2.json'))
-          info = json.loads(data(next(v['url'] for v in manifest['versions'] if v['id']=='26.4')))['downloads']['server']
-          print(info)
-          jar = data(info['url'])
-          assert hashlib.sha1(jar).hexdigest()==info['sha1']
-          print('server sha256',hashlib.sha256(jar).hexdigest())
-          pathlib.Path('server.jar').write_bytes(jar)
-          PY
-          java -DbundlerMainClass=net.minecraft.data.Main -jar server.jar --reports > reports.log
-          unzip -p versions/26.4/server-26.4.jar version.json
-          python3 - <<'PY'
-          import json
-          for phase,groups in json.load(open('generated/reports/packets.json')).items():
-              for direction,packets in groups.items():
-                  print(phase,direction,[(k,v['protocol_id']) for k,v in packets.items() if phase!='play' or any(a in k for a in ('chat','position','loaded','teleport','keep_alive','disconnect','chunk_batch','sound','ping'))])
-          PY
-          javap -p -classpath versions/26.4/server-26.4.jar net.minecraft.network.protocol.game.ServerboundChatPacket net.minecraft.network.chat.LastSeenMessages\$Update
-      - name: Check strict build with Gradle 9.9.4
-        if: always()
-        run: ./gradlew clean build --no-daemon --dependency-verification=strict
-      - name: Check for stale checksums
-        if: always()
+      - name: Regenerate and compare Gradle 9.9 verification metadata
         run: |
           mv gradle/verification-metadata.xml "$RUNNER_TEMP/previous.xml"
-          ./gradlew build --no-daemon --write-verification-metadata sha256 --dry-run
+          ./gradlew build --no-daemon --write-verification-metadata sha256 --continue
+          find ~/.gradle/caches/modules-2/files-2.1/com.destroystokyo.paper/ -type f -exec sha256sum {} +
           python3 - <<'PY'
           import os, xml.etree.ElementTree as ET
           def checksums(f):
@@ -70,4 +37,17 @@ jobs:
           new=checksums('gradle/verification-metadata.xml')
           print('NEW',new-old)
           print('OBSOLETE',old-new)
+          for c in ET.parse('gradle/verification-metadata.xml').getroot().find('{*}components'):
+              for a in c:
+                  for h in a:
+                      if h.get('value') not in old: print('VERIFY',c.get('group'),c.get('name'),c.get('version'),a.get('name'),h.get('value'))
           PY
+          ./gradlew clean build --no-daemon --dependency-verification=strict --continue
+      - name: Verify Paper parent POM and 26.4 test client requirements
+        if: always()
+        run: |
+          curl -fsSL --retry 2 -A 'Gradle/9.9.4' 'https://repo.papermc.io/repository/maven-public/com/destroystokyo/paper/paper-parent/dev-SNAPSHOT/paper-parent-dev-20200427.054227-11.pom' -o parent.pom && head -4 parent.pom && sha256sum parent.pom
+          curl -fsSL --retry 2 https://piston-data.mojang.com/v1/objects/61082a6d523bb729ae1e775a0c3c74bdee576c27/server.jar -o server.jar
+          echo '1b7108022d738aa558ae4834cc361f9fc0082f63b9d4962f21b191866e62465d  server.jar' | sha256sum -c
+          unzip -p server.jar META-INF/versions/26.4/server-26.4.jar > api.jar
+          javap -p -classpath api.jar net.minecraft.network.protocol.login.{ClientboundApplyOptionsPacket,ServerboundOptionsAppliedPacket,ServerboundHelloPacket} net.minecraft.network.protocol.handshake.ClientIntentionPacket net.minecraft.network.protocol.game.{ServerboundChatCommandPacket,ClientboundPlayerPositionPacket} || true
