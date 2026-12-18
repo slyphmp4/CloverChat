@@ -9,28 +9,39 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
-      - name: Check published artifacts
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+
+      - name: Setup Java
+        uses: actions/setup-java@dd06d9cba3e5552c54d9f8ea23572deb30010f7c
+        with:
+          distribution: temurin
+          java-version: "25"
+          cache: gradle
+
+      - name: Grant Execute Permission
+        run: chmod +x gradlew
+
+      - name: Resolve lockfile and dependency checksums
         run: |
-          python3 - <<'PY'
-          import json, urllib.request as req, xml.etree.ElementTree as ET, concurrent.futures
-          def data(url):
-              return req.urlopen(req.Request(url,headers={'User-Agent':'CloverChat-CI/1.12.0 (slyphmp4@users.noreply.github.com)'}),timeout=15).read()
-          def report(path):
-              try:
-                  if path.startswith('26.'):
-                      builds = json.loads(data('https://fill.papermc.io/v3/projects/paper/versions/'+path+'/builds'))
-                      print(path,[(b['id'],b['channel']) for b in builds[:3]])
-                      return
-                  xml = data((path if path.startswith('https') else 'https://repo.maven.apache.org/maven2/'+path)+'/maven-metadata.xml')
-                  versions = [v.text for v in ET.fromstring(xml).findall('.//version')]
-                  print(path,versions[-8:])
-              except Exception as e:
-                  print(path,e)
-          with concurrent.futures.ThreadPoolExecutor(4) as pool:
-              list(pool.map(report, [
-                  '26.4','26.3','26.2','https://repo.helpch.at/releases/me/clip/placeholderapi',
-                  'com/zaxxer/HikariCP','com/mysql/mysql-connector-j','com/google/protobuf/protobuf-java',
-                  'org/xerial/sqlite-jdbc','io/lettuce/lettuce-core','io/netty/netty-bom','io/projectreactor/reactor-core',
-                  'com/gradleup/shadow/shadow-gradle-plugin','org/junit/jupiter/junit-jupiter','org/slf4j/slf4j-api'
-              ]))
+          curl -fsSL --retry 2 https://services.gradle.org/versions/current | jq '{version,checksum,wrapperChecksum}'
+          ./gradlew build --continue --no-daemon --write-locks --write-verification-metadata sha256
+      - name: Report dependency changes for review
+        if: always()
+        run: |
+          echo STARTLOCK
+          cat gradle.lockfile
+          echo ENDLOCK
+          echo STARTMETA
+          git diff -U0 -- gradle/verification-metadata.xml
+          echo ENDMETA
+          if test -f build/libs/CloverChat.jar; then
+            python3 - <<'PY'
+          from zipfile import ZipFile
+          from collections import Counter
+          with ZipFile('build/libs/CloverChat.jar') as jar:
+              print(Counter((int.from_bytes(jar.read(n)[6:8],'big'),n.split('/')[0]) for n in jar.namelist() if n.endswith('.class') and not n.startswith('META-INF/')))
           PY
+          fi
