@@ -24,24 +24,50 @@ jobs:
       - name: Grant Execute Permission
         run: chmod +x gradlew
 
-      - name: Resolve lockfile and dependency checksums
+      - name: Check protocol and runtime dependencies
         run: |
-          curl -fsSL --retry 2 https://services.gradle.org/versions/current | jq '{version,checksum,wrapperChecksum}'
-          ./gradlew build --continue --no-daemon --write-locks --write-verification-metadata sha256
-      - name: Report dependency changes for review
+          python3 - <<'PY'
+          import json, urllib.request as req, hashlib, pathlib
+          def data(url, body=None):
+              return req.urlopen(req.Request(url, data=body,headers={'User-Agent':'CloverChat-CI/1.12.0 (slyphmp4@users.noreply.github.com)','Content-Type':'application/json'}),timeout=30).read()
+          deps = [s.split('=')[0].split(':') for s in open('gradle.lockfile') if 'runtimeClasspath' in s]
+          queries = [{'package':{'ecosystem':'Maven','name':g+':'+n},'version':v} for g,n,v in deps]
+          try:
+              results = json.loads(data('https://api.osv.dev/v1/querybatch',json.dumps({'queries':queries}).encode()))['results']
+              print('OSV checks',len(results),[(dep,r) for dep,r in zip(deps,results) if r])
+          except Exception as e:
+              print('OSV unavailable',e)
+          manifest = json.loads(data('https://piston-meta.mojang.com/mc/game/version_manifest_v2.json'))
+          info = json.loads(data(next(v['url'] for v in manifest['versions'] if v['id']=='26.4')))['downloads']['server']
+          print(info)
+          jar = data(info['url'])
+          assert hashlib.sha1(jar).hexdigest()==info['sha1']
+          print('server sha256',hashlib.sha256(jar).hexdigest())
+          pathlib.Path('server.jar').write_bytes(jar)
+          PY
+          java -DbundlerMainClass=net.minecraft.data.Main -jar server.jar --reports > reports.log
+          unzip -p versions/26.4/server-26.4.jar version.json
+          python3 - <<'PY'
+          import json
+          for phase,groups in json.load(open('generated/reports/packets.json')).items():
+              for direction,packets in groups.items():
+                  print(phase,direction,[(k,v['protocol_id']) for k,v in packets.items() if phase!='play' or any(a in k for a in ('chat','position','loaded','teleport','keep_alive','disconnect','chunk_batch','sound','ping'))])
+          PY
+          javap -p -classpath versions/26.4/server-26.4.jar net.minecraft.network.protocol.game.ServerboundChatPacket net.minecraft.network.chat.LastSeenMessages\$Update
+      - name: Check strict build with Gradle 9.9.4
+        if: always()
+        run: ./gradlew clean build --no-daemon --dependency-verification=strict
+      - name: Check for stale checksums
         if: always()
         run: |
-          echo STARTLOCK
-          cat gradle.lockfile
-          echo ENDLOCK
-          echo STARTMETA
-          git diff -U0 -- gradle/verification-metadata.xml
-          echo ENDMETA
-          if test -f build/libs/CloverChat.jar; then
-            python3 - <<'PY'
-          from zipfile import ZipFile
-          from collections import Counter
-          with ZipFile('build/libs/CloverChat.jar') as jar:
-              print(Counter((int.from_bytes(jar.read(n)[6:8],'big'),n.split('/')[0]) for n in jar.namelist() if n.endswith('.class') and not n.startswith('META-INF/')))
+          mv gradle/verification-metadata.xml "$RUNNER_TEMP/previous.xml"
+          ./gradlew build --no-daemon --write-verification-metadata sha256 --dry-run
+          python3 - <<'PY'
+          import os, xml.etree.ElementTree as ET
+          def checksums(f):
+              return {i.get("value") for i in ET.parse(f).iter() if i.tag.endswith("sha256")}
+          old=checksums(os.getenv('RUNNER_TEMP')+'/previous.xml')
+          new=checksums('gradle/verification-metadata.xml')
+          print('NEW',new-old)
+          print('OBSOLETE',old-new)
           PY
-          fi
