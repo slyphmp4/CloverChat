@@ -270,6 +270,24 @@ The inspector has configurable retention, batched writes, recent-ID caching, hea
 
 ---
 
+## Advanced Censor Engine
+
+CloverChat 1.13.0 filters chat locally in Java. The same service handles local,
+global, group and private messages before formatting or forwarding. The
+Message Inspector keeps the raw input and final message for the audited
+channels. Private messages stay out of that store.
+
+Edit `plugins/CloverChat/dictionaries/custom.txt` and `exceptions.txt` in UTF-8.
+The existing `censor.words` list remains active alongside the selected categories.
+Use `/cloverchatreload confirm` and wait for `[Censor] Activated` in the console.
+A rejected reload keeps the last working rules. The plugin never overwrites
+existing dictionary files.
+
+See the [configuration and performance guide](docs/advanced-censor.md) for
+category switches, source attribution, normalization, exceptions, limits,
+benchmarks and operator checks. The adapted Russian and English lists use
+[CC BY 4.0](https://creativecommons.org/licenses/by/4.0/).
+
 ## Velocity sync
 
 CloverChat can synchronize **global chat only** between backend servers through Velocity plugin messages. Local chat, group channels and private messages remain on their originating backend.
@@ -299,6 +317,14 @@ CloverChat keeps runtime configuration split by responsibility:
 plugins/CloverChat/
 ├── config.yml
 ├── auto-messages.yml
+├── dictionaries/
+│   ├── ru-profanity.txt
+│   ├── ru-rude.txt
+│   ├── ru-insults.txt
+│   ├── en-profanity.txt
+│   ├── en-insults.txt
+│   ├── custom.txt
+│   └── exceptions.txt
 ├── langs/
 │   ├── de/
 │   │   ├── hovers.yml
