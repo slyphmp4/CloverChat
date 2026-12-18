@@ -54,8 +54,10 @@ The [client test](../scripts/chat-smoke.py) uses two whitelisted loopback
 clients on protocol 778. It checks delivery counts, channel permissions,
 mention sounds, private messages and a cooldown. After a reload, CI compares
 11 messages across two batches with JSONL backups, verifies four-byte Unicode
-and checks that private messages are absent. It also checks that a malformed
-localization and a complete customized localization survive the reload.
+and checks that private messages are absent. The reload clears cached records.
+CI then retrieves the global message by ID through `/cloverchat inspect`.
+It also checks that a malformed localization and a complete customized
+localization survive the reload.
 
 The server scripts use disposable worlds, offline loopback networking,
 Python 3.11+ and the fixtures from CI. They set `eula=true` in the temporary

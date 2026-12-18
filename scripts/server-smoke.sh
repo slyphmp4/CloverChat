@@ -152,11 +152,18 @@ assert {row[0] for row in rows} == {"GLOBAL", "LOCAL", "GROUP"}, rows
 assert ("GLOBAL", "!GlobalCheck 🍀", "") in rows, rows
 assert all("PrivateCheck" not in row[1] for row in rows), rows
 assert ("GROUP", "@test RestrictedCheck @CloverTwo", "cloverchat.test.restricted") in rows, rows
-backups = [json.loads(line)["message_raw"] for f in (plugin / "backups/message-inspector").glob("*.jsonl")
+backups = [json.loads(line) for f in (plugin / "backups/message-inspector").glob("*.jsonl")
            for line in f.read_text().splitlines()]
-assert sorted(backups) == sorted(row[1] for row in rows), backups
+assert sorted(entry["message_raw"] for entry in backups) == sorted(row[1] for row in rows), backups
+global_id, = [entry["message_id"] for entry in backups if entry["chat_mode"] == "GLOBAL"]
+(root / "inspect-id").write_text(global_id)
 print(sys.argv[2], "audit and JSONL backup verified after reload")
 PY
+  # Reload clears the recent-ID cache. This lookup must reach the database.
+  printf 'cloverchat inspect %s\n' "$(cat "$root/inspect-id")" >&3
+  wait_for 'Raw:' 1 15
+  grep -Eq 'Raw:.*!GlobalCheck 🍀' "$log"
+  echo "Message Inspector verified through the server console"
 fi
 printf 'stop\n' >&3
 wait "$pid"

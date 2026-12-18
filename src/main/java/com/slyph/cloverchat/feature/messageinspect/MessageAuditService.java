@@ -101,6 +101,9 @@ public final class MessageAuditService {
                 return;
             }
             running = false;
+            // A reload can select another database or disable inspection entirely.
+            recentRecords.clear();
+            recentOrder.clear();
         }
         if (flushTask != null) {
             flushTask.cancel();
@@ -214,6 +217,9 @@ public final class MessageAuditService {
     }
 
     private ChatMessageAuditRecord findByMessageId(String messageId) {
+        if (!running) {
+            return null;
+        }
         ChatMessageAuditRecord cached = recentRecords.get(messageId);
         if (cached != null) {
             return cached;
@@ -222,13 +228,17 @@ public final class MessageAuditService {
         if (!ensureDataSource()) {
             return null;
         }
+        HikariDataSource source = dataSource;
+        if (source == null || !running) {
+            return null;
+        }
 
         String sql = "SELECT message_id, created_at, message_time, server_id, player_uuid, player_name, player_display_name, " +
                 "player_group_name, player_prefix, player_reputation, chat_mode, chat_type_name, group_channel, world_name, " +
                 "pos_x, pos_y, pos_z, raw_input, chat_message, final_message_json, view_permission " +
                 "FROM " + TABLE_NAME + " WHERE message_id = ? LIMIT 1";
 
-        try (Connection connection = dataSource.getConnection();
+        try (Connection connection = source.getConnection();
              PreparedStatement statement = connection.prepareStatement(sql)) {
             statement.setString(1, messageId);
             try (ResultSet resultSet = statement.executeQuery()) {
@@ -236,12 +246,20 @@ public final class MessageAuditService {
                     return null;
                 }
                 ChatMessageAuditRecord record = mapRecord(resultSet);
-                cacheRecentRecord(record);
-                return record;
+                synchronized (enqueueLock) {
+                    if (!running || source != dataSource) {
+                        return null;
+                    }
+                    cacheRecentRecord(record);
+                    return record;
+                }
             }
         } catch (Exception exception) {
-            closeDataSource();
-            logConnectionError("Message inspect query failed: " + exception.getMessage());
+            // A query from the previous session must never close the new pool.
+            // The health check owns connection recovery.
+            if (running && source == dataSource) {
+                logConnectionError("Message inspect query failed: " + exception.getMessage());
+            }
             return null;
         }
     }
@@ -459,7 +477,8 @@ public final class MessageAuditService {
     }
 
     private boolean ensureDataSource() {
-        if (dataSource != null && !dataSource.isClosed()) {
+        HikariDataSource current = dataSource;
+        if (current != null && !current.isClosed()) {
             return true;
         }
 
