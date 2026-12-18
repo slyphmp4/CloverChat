@@ -1,0 +1,94 @@
+name: Publish CloverChat v1.13.0 once
+
+on:
+  workflow_run:
+    workflows: [CI]
+    types: [completed]
+    branches: [master]
+
+permissions:
+  actions: read
+  contents: write
+
+concurrency:
+  group: cloverchat-v1.13.0-publish
+  cancel-in-progress: false
+
+jobs:
+  publish:
+    if: >-
+      github.repository == 'slyphmp4/CloverChat' &&
+      github.event.workflow_run.conclusion == 'success' &&
+      github.event.workflow_run.event == 'push' &&
+      github.event.workflow_run.head_branch == 'master' &&
+      github.event.workflow_run.head_repository.full_name == github.repository
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    env:
+      GH_TOKEN: ${{ github.token }}
+      CI_RUN: ${{ github.event.workflow_run.id }}
+      EXPECTED_SHA: ${{ github.event.workflow_run.head_sha }}
+      JAR_SHA256: ef0556b3b43e1c148092027e78ef3de79933daf4ca56bac238349b82e3352857
+    steps:
+      - name: Gate publication on the intended merge and an unused tag
+        id: gate
+        shell: bash
+        run: |
+          set -euo pipefail
+          repo="repos/$GITHUB_REPOSITORY"
+          if [[ "$(gh api "$repo/commits/$EXPECTED_SHA" --jq '.parents[0].sha')" != '21c2f7290713f05ea9ed6b0aa321d6c390c08edb' ]]; then
+            echo "Outside the v1.13.0 release merge. Skipping."
+            exit 0
+          fi
+          test "$(gh api "$repo/branches/master" --jq '.commit.sha')" = "$EXPECTED_SHA"
+          test "$(gh api "$repo/contents/gradle.properties?ref=$EXPECTED_SHA" --jq .content | base64 --decode)" = 'pluginVersion=1.13.0'
+          refs=$(gh api "$repo/git/matching-refs/tags/v1.13.0" --jq '.[].ref')
+          if grep -Fxq 'refs/tags/v1.13.0' <<< "$refs"; then
+            echo "The tag exists. Leaving it unchanged."
+            exit 0
+          fi
+          echo 'publish=true' >> "$GITHUB_OUTPUT"
+
+      - name: Verify the exact server-tested artifact from master CI
+        if: steps.gate.outputs.publish == 'true'
+        shell: bash
+        run: |
+          set -euo pipefail
+          gh run download "$CI_RUN" --repo "$GITHUB_REPOSITORY" --name CloverChat-build
+          printf '%s  CloverChat.jar\n' "$JAR_SHA256" | sha256sum --check --strict
+          cmp <(sha256sum CloverChat.jar) CloverChat.jar.sha256
+          unzip -p CloverChat.jar plugin.yml | grep -Fx 'version: 1.13.0'
+          test -s CloverChat-dependencies.txt
+          if grep -F 'FAILED' CloverChat-dependencies.txt; then exit 1; fi
+
+      - name: Publish stable v1.13.0
+        if: steps.gate.outputs.publish == 'true'
+        shell: bash
+        run: |
+          set -euo pipefail
+          cat > "$RUNNER_TEMP/notes.md" <<'NOTES'
+          ## Minecraft 26.4 and Advanced Censor Engine
+
+          - Added Minecraft 26.4 support and removed the redundant legacy chat listener on Cardboard 26.4. The fallback stays available on 26.3.
+          - Added a fully local Java filter for Russian and English. It handles Unicode and Minecraft formatting, transliteration, separated letters, repeated characters, selected inflections and common typing errors.
+          - Added editable dictionaries, exceptions, support for up to 12,000 distinct entries and asynchronous reloads. A failed reload keeps the last working rules.
+          - Fixed mention sounds for recipients outside the channel, proxy permission checks, duplicate suppression, private message cooldowns and message audit handling across reloads.
+          - Updated database and Redis dependencies, dependency locks and build tooling.
+
+          ## Installation
+
+          Back up the plugin data folder and database, stop the server, replace the previous plugin with **CloverChat.jar** and restart. Use Java 25 for Minecraft 26.4. Remote MySQL storage uses Connector/J 26.10 for MySQL 8.4 or newer.
+
+          Existing `censor.words` entries remain active alongside the enabled categories. Review the defaults before rollout. Edit `plugins/CloverChat/dictionaries/custom.txt` and `exceptions.txt` in UTF-8. Run `/cloverchatreload confirm` and check for `[Censor] Activated` in the console.
+
+          ## Verification
+
+          The attached JAR passed 62 automated tests and seven server runs. Two loopback clients exercised local, global, restricted and private chat on Paper 26.4 build 71 (alpha), Purpur 26.4 build 2667 (experimental) and Fabric with Cardboard 26.4.1. Checks included SQLite, MySQL 8.4, Redis, Message Inspector and dictionary reloads. Earlier server versions received startup and shutdown checks.
+
+          [Configuration, benchmarks and licenses](https://github.com/slyphmp4/CloverChat/blob/v1.13.0/docs/advanced-censor.md) · [Minecraft 26.4 upgrade notes](https://github.com/slyphmp4/CloverChat/blob/v1.13.0/docs/minecraft-26.4.md) · [Full changelog](https://github.com/slyphmp4/CloverChat/compare/v1.11.0...v1.13.0)
+          NOTES
+          printf '\n[Verified master CI](https://github.com/%s/actions/runs/%s)\n\nSHA-256 `%s`\n' "$GITHUB_REPOSITORY" "$CI_RUN" "$JAR_SHA256" >> "$RUNNER_TEMP/notes.md"
+          test "$(gh api "repos/$GITHUB_REPOSITORY/branches/master" --jq '.commit.sha')" = "$EXPECTED_SHA"
+          gh release create v1.13.0 CloverChat.jar CloverChat.jar.sha256 CloverChat-dependencies.txt \
+            --repo "$GITHUB_REPOSITORY" --target "$EXPECTED_SHA" --title 'CloverChat v1.13.0' \
+            --notes-file "$RUNNER_TEMP/notes.md" --latest
