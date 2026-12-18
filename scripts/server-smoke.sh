@@ -51,6 +51,7 @@ network-compression-threshold=-1
 view-distance=2
 simulation-distance=2
 difficulty=peaceful
+level-type=minecraft:flat
 EOF
 # Offline UUIDs for the only two test clients on the loopback interface.
 cat > "$root/whitelist.json" <<'EOF'
@@ -105,7 +106,8 @@ if [[ $version == 26.4 ]]; then
 import sqlite3, sys
 with sqlite3.connect("file:" + sys.argv[1] + "?mode=ro", uri=True) as db:
     rows = db.execute("SELECT chat_mode,raw_input,view_permission FROM cloverchat_message_audit").fetchall()
-    assert len(rows) == 3, rows
+    assert len(rows) == 11, rows
+    assert {row[1] for row in rows if row[1].startswith('AuditBatch')} == {f'AuditBatch{n}' for n in range(8)}, rows
     assert {row[0] for row in rows} == {"GLOBAL", "LOCAL", "GROUP"}, rows
     assert all("PrivateCheck" not in row[1] for row in rows), rows
     assert ("GROUP", "@test RestrictedCheck @CloverTwo", "cloverchat.test.restricted") in rows, rows

@@ -12,6 +12,7 @@ import java.io.IOException;
 import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
+import java.nio.file.LinkOption;
 import java.nio.file.Path;
 import java.nio.file.StandardOpenOption;
 import java.sql.Connection;
@@ -31,7 +32,6 @@ import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentLinkedDeque;
-import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.Consumer;
 
@@ -47,7 +47,8 @@ public final class MessageAuditService {
     private final ConcurrentLinkedDeque<String> recentOrder = new ConcurrentLinkedDeque<>();
     private final Set<String> backedUpPendingIds = ConcurrentHashMap.newKeySet();
     private final Object datasourceLock = new Object();
-    private final AtomicBoolean flushRunning = new AtomicBoolean(false);
+    private final Object enqueueLock = new Object();
+    private volatile boolean running;
 
     private CompatScheduler.TaskHandle flushTask;
     private CompatScheduler.TaskHandle healthTask;
@@ -65,13 +66,17 @@ public final class MessageAuditService {
         this.plugin = plugin;
     }
 
-    public void start() {
-        stop();
+    public synchronized void start() {
+        if (running) {
+            stop();
+        }
         if (!isEnabled()) {
             return;
         }
 
+        running = true;
         lastConnectAttemptMillis = 0;
+        lastRetentionRunMillis = 0;
         plugin.scheduler().runAsync(this::ensureDataSource);
         long flushIntervalTicks = Math.max(20L, Math.min(
                 plugin.configuration().getLong("message-inspector.writer.flush-interval-ticks", 40L),
@@ -89,7 +94,13 @@ public final class MessageAuditService {
         start();
     }
 
-    public void stop() {
+    public synchronized void stop() {
+        synchronized (enqueueLock) {
+            if (!running) {
+                return;
+            }
+            running = false;
+        }
         if (flushTask != null) {
             flushTask.cancel();
             flushTask = null;
@@ -98,8 +109,27 @@ public final class MessageAuditService {
             healthTask.cancel();
             healthTask = null;
         }
-        flushSafely();
-        closeDataSource();
+        // Stop accepting messages before draining. An unavailable database must
+        // never turn a requeued batch into an infinite shutdown loop.
+        try {
+            int before;
+            long started = System.nanoTime();
+            do {
+                before = queueSize.get();
+                if (before == 0) {
+                    break;
+                }
+                flushNow();
+            } while (queueSize.get() < before && System.nanoTime() - started < 2_000_000_000L);
+        } catch (Exception exception) {
+            logInsertError("Message audit shutdown flush failed: " + exception.getMessage());
+        } finally {
+            if (!writeQueue.isEmpty()) {
+                plugin.getLogger().warning("[MessageInspector] Pending records not written to database: " + queueSize.get());
+                backUpPending(writeQueue);
+            }
+            closeDataSource();
+        }
     }
 
     public boolean isEnabled() {
@@ -118,8 +148,12 @@ public final class MessageAuditService {
             return;
         }
 
-        cacheRecentRecord(record);
-        enqueueRecord(record);
+        synchronized (enqueueLock) {
+            if (running) {
+                cacheRecentRecord(record);
+                enqueueRecord(record);
+            }
+        }
     }
 
     public List<String> completeMessageIds(String prefix, int limit) {
@@ -313,20 +347,21 @@ public final class MessageAuditService {
         }
     }
 
-    private void flushSafely() {
-        if (!flushRunning.compareAndSet(false, true)) {
+    private synchronized void flushSafely() {
+        if (!running) {
             return;
         }
         try {
             flushNow();
         } catch (Exception exception) {
             logInsertError("Message audit flush failed: " + exception.getMessage());
-        } finally {
-            flushRunning.set(false);
         }
     }
 
-    private void healthCheckSafely() {
+    private synchronized void healthCheckSafely() {
+        if (!running) {
+            return;
+        }
         try {
             runHealthCheck();
         } catch (Exception exception) {
@@ -368,21 +403,7 @@ public final class MessageAuditService {
             return;
         }
 
-        List<ChatMessageAuditRecord> backupBatch = new ArrayList<>();
-        for (ChatMessageAuditRecord record : batch) {
-            if (!backedUpPendingIds.contains(record.messageId())) {
-                backupBatch.add(record);
-            }
-        }
-        if (!backupBatch.isEmpty()) {
-            boolean backupEnabled = plugin.configuration().getBoolean("message-inspector.backup.enabled", true);
-            if (writeBackup(backupBatch) && backupEnabled) {
-                for (ChatMessageAuditRecord record : backupBatch) {
-                    backedUpPendingIds.add(record.messageId());
-                }
-            }
-        }
-
+        backUpPending(batch);
         if (!ensureDataSource()) {
             requeueFront(batch);
             return;
@@ -451,6 +472,9 @@ public final class MessageAuditService {
         }
 
         synchronized (datasourceLock) {
+            if (!running) {
+                return false;
+            }
             if (dataSource != null && !dataSource.isClosed()) {
                 return true;
             }
@@ -848,14 +872,24 @@ public final class MessageAuditService {
                 + "view_permission = excluded.view_permission";
     }
 
-    private boolean writeBackup(List<ChatMessageAuditRecord> batch) {
+    private void backUpPending(Iterable<ChatMessageAuditRecord> batch) {
         if (!plugin.configuration().getBoolean("message-inspector.backup.enabled", true)) {
-            return true;
+            return;
         }
-        if (batch == null || batch.isEmpty()) {
-            return true;
+        List<ChatMessageAuditRecord> pending = new ArrayList<>();
+        for (ChatMessageAuditRecord record : batch) {
+            if (!backedUpPendingIds.contains(record.messageId())) {
+                pending.add(record);
+            }
         }
+        if (!pending.isEmpty() && writeBackup(pending)) {
+            for (ChatMessageAuditRecord record : pending) {
+                backedUpPendingIds.add(record.messageId());
+            }
+        }
+    }
 
+    private boolean writeBackup(List<ChatMessageAuditRecord> batch) {
         String folder = plugin.configuration().getString("message-inspector.backup.folder", "backups/message-inspector");
         File backupFolder = resolveConfinedPath(
                 folder == null || folder.isBlank() ? "backups/message-inspector" : folder,
@@ -871,7 +905,8 @@ public final class MessageAuditService {
                 backupFile.toPath(),
                 StandardCharsets.UTF_8,
                 StandardOpenOption.CREATE,
-                StandardOpenOption.APPEND
+                StandardOpenOption.APPEND,
+                LinkOption.NOFOLLOW_LINKS
         )) {
             for (ChatMessageAuditRecord record : batch) {
                 writer.write(toJson(record));
@@ -894,6 +929,9 @@ public final class MessageAuditService {
         for (int index = 0; index < 10000; index++) {
             String suffix = index == 0 ? "" : "-" + index;
             File candidate = new File(backupFolder, baseName + suffix + ".jsonl");
+            if (Files.isSymbolicLink(candidate.toPath())) {
+                continue;
+            }
             if (!candidate.exists() || candidate.length() < maxBytes) {
                 return candidate;
             }
@@ -936,8 +974,8 @@ public final class MessageAuditService {
                 "backups/message-inspector"
         );
         File[] files = backupFolder.listFiles(file -> file.isFile()
-                && file.getName().startsWith("messages-")
-                && file.getName().endsWith(".jsonl"));
+                && !Files.isSymbolicLink(file.toPath())
+                && file.getName().matches("messages-[0-9]{4}-[0-9]{2}-[0-9]{2}(-[0-9]+)?[.]jsonl"));
         if (files == null) {
             return;
         }
@@ -1026,8 +1064,11 @@ public final class MessageAuditService {
     }
 
     private void closeDataSource() {
-        HikariDataSource source = dataSource;
-        dataSource = null;
+        HikariDataSource source;
+        synchronized (datasourceLock) {
+            source = dataSource;
+            dataSource = null;
+        }
         if (source != null) {
             try {
                 source.close();

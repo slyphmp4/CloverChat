@@ -262,7 +262,11 @@ public final class CloverChatPlugin extends JavaPlugin {
     }
 
     public void reloadPluginConfiguration() {
+        if (messageAuditService != null) {
+            messageAuditService.stop();
+        }
         reloadConfig();
+        placeholderApiHooked = getServer().getPluginManager().isPluginEnabled("PlaceholderAPI");
         loadAdditionalConfigurations();
         if (chatCacheService != null) {
             chatCacheService.reload();
@@ -280,7 +284,7 @@ public final class CloverChatPlugin extends JavaPlugin {
             autoMessageService.restart();
         }
         if (messageAuditService != null) {
-            messageAuditService.restart();
+            messageAuditService.start();
         }
         if (velocityProxyChatService != null) {
             velocityProxyChatService.restart();

@@ -62,6 +62,8 @@ class Client:
                 kind, data = await self.receive()
                 if kind == 2:  # login finished
                     self.send(3)
+                    self.send(2, string("minecraft:brand") + string("vanilla"))
+                    self.send(0, string("en_us") + bytes([2, 0, 1, 127, 1, 0, 1, 0]))
                     break
                 if kind == 6 and data == b"\x00":
                     self.send(5)
@@ -69,12 +71,14 @@ class Client:
                     raise RuntimeError(f"Unexpected login packet {kind}: {data[:160]!r}")
             while True:
                 kind, data = await self.receive()
+                if kind not in (7, 13, 14):
+                    print(self.name, "config", kind, len(data))
                 if kind == 2:
                     raise RuntimeError(f"Configuration disconnect: {data[:256]!r}")
                 if kind == 15:  # request known packs
                     self.send(7, varint(0))
-                elif kind == 4:
-                    self.send(4, data)
+                elif kind in (4, 5):  # keep-alive and Fabric configuration ping
+                    self.send(kind, data)
                 elif kind == 3:
                     self.send(3)
                     break
@@ -87,7 +91,13 @@ class Client:
                 elif kind == 12:
                     self.send(11, struct.pack(">f", 8.0))
                 elif kind == 74:
-                    self.send(0, varint(read_id(io.BytesIO(data))))
+                    # Confirm the initial absolute position, without the velocity vector.
+                    pos = io.BytesIO(data)
+                    teleport_id = read_id(pos)
+                    xyz = pos.read(24)
+                    pos.read(24)
+                    rotations = pos.read(8)
+                    self.send(0, varint(teleport_id) + xyz + rotations)
                     if not self.ready.is_set():
                         self.send(44)  # player loaded
                         self.ready.set()
@@ -129,6 +139,12 @@ async def exercise():
             counts = one.count(marker), two.count(marker)
             print(marker, counts)
             assert counts == expected, (marker, counts, [p[:160] for p in two.messages[-5:]])
+        # Force more than one 10-record writer batch before the reload.
+        for n in range(8):
+            two.chat(f"AuditBatch{n}")
+            await asyncio.sleep(0.15)
+        await asyncio.sleep(0.5)
+        assert one.count(b"AuditBatch") == two.count(b"AuditBatch") == 8
         for task in clients:
             task.cancel()
     print("Chat delivery, access, mentions, private messages and cooldown verified")
