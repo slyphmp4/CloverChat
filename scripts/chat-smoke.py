@@ -1,0 +1,138 @@
+"""Two loopback-only Minecraft 26.4 clients for disposable, uncompressed CI servers."""
+import asyncio
+import io
+import struct
+import time
+import uuid
+
+
+# Protocol 778. Packet IDs come from Minecraft 26.4's generated reports/packets.json.
+def varint(value):
+    out = bytearray()
+    while value >= 128:
+        out.append(128 | (value & 127))
+        value >>= 7
+    return bytes(out) + bytes([value])
+
+
+def string(text):
+    encoded = text.encode("utf8")
+    return varint(len(encoded)) + encoded
+
+
+def read_id(stream):
+    value = 0
+    for shift in range(0, 35, 7):
+        part = stream.read(1)[0]
+        value |= (part & 127) << shift
+        if part < 128:
+            return value
+    raise ValueError("Invalid packet ID")
+
+
+class Client:
+    def __init__(self, name):
+        self.name = name
+        self.ready = asyncio.Event()
+        self.messages = []
+        self.sounds = 0
+
+    def send(self, packet_id, payload=b""):
+        body = varint(packet_id) + payload
+        self.writer.write(varint(len(body)) + body)
+
+    async def receive(self):
+        size = 0
+        for shift in range(0, 35, 7):
+            part = (await self.reader.readexactly(1))[0]
+            size |= (part & 127) << shift
+            if part < 128:
+                break
+        if not 0 < size <= 2097151:
+            raise ValueError(f"Bad frame length {size}")
+        packet = io.BytesIO(await self.reader.readexactly(size))
+        return read_id(packet), packet.read()
+
+    async def run(self):
+        self.reader, self.writer = await asyncio.open_connection("127.0.0.1", 25565)
+        try:
+            self.send(0, varint(778) + string("localhost") + struct.pack(">H", 25565) + varint(2))
+            self.send(0, string(self.name) + uuid.uuid4().bytes)
+            while True:
+                kind, data = await self.receive()
+                if kind == 2:  # login finished
+                    self.send(3)
+                    break
+                if kind == 6 and data == b"\x00":
+                    self.send(5)
+                else:
+                    raise RuntimeError(f"Unexpected login packet {kind}: {data[:160]!r}")
+            while True:
+                kind, data = await self.receive()
+                if kind == 2:
+                    raise RuntimeError(f"Configuration disconnect: {data[:256]!r}")
+                if kind == 15:  # request known packs
+                    self.send(7, varint(0))
+                elif kind == 4:
+                    self.send(4, data)
+                elif kind == 3:
+                    self.send(3)
+                    break
+            while True:
+                kind, data = await self.receive()
+                if kind == 33:
+                    raise RuntimeError(f"Play disconnect: {data[:256]!r}")
+                if kind == 46:
+                    self.send(28, data)
+                elif kind == 12:
+                    self.send(11, struct.pack(">f", 8.0))
+                elif kind == 74:
+                    self.send(0, varint(read_id(io.BytesIO(data))))
+                    if not self.ready.is_set():
+                        self.send(44)  # player loaded
+                        self.ready.set()
+                        print(self.name, "joined")
+                elif kind in (34, 67, 125):
+                    self.messages.append(data)
+                elif kind in (119, 120):
+                    self.sounds += 1
+        finally:
+            self.writer.close()
+
+    def chat(self, message):
+        # Offline, no signature and no previously acknowledged signed messages.
+        self.send(9, string(message) + struct.pack(">qq", int(time.time() * 1000), 0) + bytes(6))
+
+    def count(self, marker):
+        return sum(marker in packet for packet in self.messages)
+
+
+async def exercise():
+    one, two = Client("CloverOne"), Client("CloverTwo")
+    async with asyncio.TaskGroup() as group:
+        clients = [group.create_task(c.run()) for c in (one, two)]
+        await asyncio.gather(one.ready.wait(), two.ready.wait())
+        await asyncio.sleep(1)
+        one.chat("LocalCheck")
+        one.chat("!GlobalCheck")
+        await asyncio.sleep(1)
+        sounds = two.sounds
+        one.chat("@test RestrictedCheck @CloverTwo")
+        await asyncio.sleep(1)
+        assert two.sounds == sounds, "A hidden group mention played a sound"
+        one.send(7, string("m CloverTwo PrivateCheck"))
+        one.send(7, string("m CloverTwo CooldownCheck"))
+        await asyncio.sleep(1)
+        for marker, expected in [(b"LocalCheck", (1, 1)), (b"GlobalCheck", (1, 1)),
+                                 (b"RestrictedCheck", (1, 0)), (b"PrivateCheck", (1, 1)),
+                                 (b"CooldownCheck", (0, 0))]:
+            counts = one.count(marker), two.count(marker)
+            print(marker, counts)
+            assert counts == expected, (marker, counts, [p[:160] for p in two.messages[-5:]])
+        for task in clients:
+            task.cancel()
+    print("Chat delivery, access, mentions, private messages and cooldown verified")
+
+
+if __name__ == "__main__":
+    asyncio.run(asyncio.wait_for(exercise(), 40))

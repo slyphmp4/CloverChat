@@ -53,9 +53,7 @@ public final class HeadMessageService {
         }
 
         int maxLength = Math.max(1, plugin.configuration().getInt("chat-above-head.max-length", 72));
-        String prepared = source.length() > maxLength && maxLength > 3
-                ? source.substring(0, maxLength - 3) + "..."
-                : source;
+        String prepared = truncate(source, maxLength);
         long durationSeconds = Math.max(1L, plugin.configuration().getLong("chat-above-head.duration-seconds", 4L));
         double yOffset = plugin.configuration().getDouble("chat-above-head.y-offset", 2.25D);
         long now = System.currentTimeMillis();
@@ -206,6 +204,14 @@ public final class HeadMessageService {
         for (UUID playerId : new ArrayList<>(activeMessages.keySet())) {
             clear(playerId);
         }
+    }
+
+    static String truncate(String text, int limit) {
+        if (text.codePointCount(0, text.length()) <= limit) {
+            return text;
+        }
+        String suffix = limit > 3 ? "..." : "";
+        return text.substring(0, text.offsetByCodePoints(0, limit - suffix.length())) + suffix;
     }
 
     private String buildRendered(Player player, String message, int comboCount) {

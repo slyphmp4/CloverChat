@@ -22,7 +22,7 @@ public final class CommandCooldownListener implements Listener {
         this.plugin = plugin;
     }
 
-    @EventHandler
+    @EventHandler(ignoreCancelled = true)
     public void onCommandPreprocess(PlayerCommandPreprocessEvent event) {
         if (!plugin.configuration().getBoolean("commands-cooldown.enabled", true)) {
             return;
@@ -35,7 +35,7 @@ public final class CommandCooldownListener implements Listener {
         }
 
         String baseCommand = extractBaseCommand(event.getMessage());
-        if (baseCommand.isEmpty() || baseCommand.equals("m")) {
+        if (baseCommand.isEmpty() || baseCommand.equals("m") || baseCommand.equals("cloverchat:m")) {
             return;
         }
 
@@ -69,7 +69,7 @@ public final class CommandCooldownListener implements Listener {
 
         lastCommandTime.put(player.getUniqueId(), now);
         if (lastCommandTime.size() >= 1000) {
-            long cutoff = now - 3600000L;
+            long cutoff = now - 86400000L;
             lastCommandTime.entrySet().removeIf(entry -> entry.getValue() < cutoff);
         }
     }

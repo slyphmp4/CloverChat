@@ -71,6 +71,7 @@ public final class MessageAuditService {
             return;
         }
 
+        lastConnectAttemptMillis = 0;
         plugin.scheduler().runAsync(this::ensureDataSource);
         long flushIntervalTicks = Math.max(20L, Math.min(
                 plugin.configuration().getLong("message-inspector.writer.flush-interval-ticks", 40L),

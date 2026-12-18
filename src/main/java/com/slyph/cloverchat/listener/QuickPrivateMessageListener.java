@@ -24,7 +24,8 @@ public final class QuickPrivateMessageListener implements Listener {
 
     @EventHandler(ignoreCancelled = true)
     public void onPlayerInteractEntity(PlayerInteractEntityEvent event) {
-        if (!plugin.configuration().getBoolean("quick-pm.enabled", true)) {
+        if (!plugin.configuration().getBoolean("private-chat.enabled", true)
+                || !plugin.configuration().getBoolean("quick-pm.enabled", true)) {
             return;
         }
 

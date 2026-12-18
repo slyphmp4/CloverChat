@@ -1,0 +1,109 @@
+#!/usr/bin/env bash
+# Common lifecycle checks. Called with a fresh server directory and a verified server.jar.
+set -Eeuo pipefail
+root="$1"
+version="$2"
+platform="$3"
+plugin_version="$(sed -n 's/^pluginVersion=//p' gradle.properties)"
+mkdir -p "$root/plugins/CloverChat"
+cp build/libs/CloverChat.jar "$root/plugins/CloverChat.jar"
+cat > "$root/plugins/CloverChat/config.yml" <<EOF
+language: en
+update-checker:
+  enabled: false
+local-chat:
+  radius: 128
+group-chat:
+  enabled: true
+  channels:
+    test:
+      enabled: true
+      prefix: "@test "
+      send-permission: ""
+      view-permission: "cloverchat.test.restricted"
+message-inspector:
+  enabled: true
+  writer:
+    flush-interval-ticks: 1200
+    batch-size: 10
+proxy-sync:
+  enabled: true
+  transport: REDIS
+  server-id: ci-$platform
+  shared-secret: ci-only-secret-012345678901234567890123456789
+  redis:
+    mode: STANDALONE
+    channel: cloverchat:test:$platform
+    username: clover
+    password: test-only-password
+    standalone:
+      host: 127.0.0.1
+      port: 16379
+EOF
+printf 'eula=true\n' > "$root/eula.txt"
+cat > "$root/server.properties" <<'EOF'
+online-mode=false
+enforce-secure-profile=false
+server-ip=127.0.0.1
+server-port=25565
+network-compression-threshold=-1
+view-distance=2
+simulation-distance=2
+difficulty=peaceful
+EOF
+log="$root/server.log"
+mkfifo "$root/console-in"
+(cd "$root" && exec java -Xms512M -Xmx2G -jar server.jar nogui < console-in > server.log 2>&1) &
+pid=$!
+exec 3>"$root/console-in"
+cleanup() {
+  if kill -0 "$pid" 2>/dev/null; then
+    kill "$pid" 2>/dev/null || true
+    wait "$pid" 2>/dev/null || true
+  fi
+  tail -n 180 "$log"
+}
+trap cleanup EXIT
+
+wait_for() {
+  local marker="$1" count="$2" seconds="$3"
+  for ((i=0; i<seconds; i++)); do
+    if [[ $(grep -Fc "$marker" "$log" || true) -ge "$count" ]]; then return 0; fi
+    if ! kill -0 "$pid" 2>/dev/null; then break; fi
+    sleep 1
+  done
+  echo "Missing marker ($count): $marker" >&2
+  return 1
+}
+
+wait_for 'Done (' 1 240
+grep -Fq "[CloverChat] Enabling CloverChat v$plugin_version" "$log"
+wait_for '[Redis] Connected: STANDALONE' 1 30
+wait_for '[MessageInspector] Database connection is ready (LOCAL-SQLITE)' 1 20
+if [[ $version == 26.4 ]]; then
+  python3 -u scripts/chat-smoke.py
+  printf 'cloverchatreload confirm\n' >&3
+  wait_for '[Redis] Connected: STANDALONE' 2 30
+  wait_for '[MessageInspector] Database connection is ready (LOCAL-SQLITE)' 2 20
+fi
+printf 'stop\n' >&3
+wait "$pid"
+grep -Fq "[CloverChat] Disabling CloverChat v$plugin_version" "$log"
+if grep -Eiq 'Error occurred while (loading|enabling|disabling) CloverChat|Could not load.*CloverChat|NoClassDefFoundError|NoSuchMethodError|AbstractMethodError|UnsupportedClassVersionError|LinkageError|\[CloverChat\].*(generated an exception|Message audit .*failed)' "$log"; then
+  exit 1
+fi
+if [[ $version == 26.4 ]]; then
+  python3 - "$root/plugins/CloverChat/storage/message-inspector.db" <<'PY'
+import sqlite3, sys
+with sqlite3.connect("file:" + sys.argv[1] + "?mode=ro", uri=True) as db:
+    rows = db.execute("SELECT chat_mode,raw_input,view_permission FROM cloverchat_message_audit").fetchall()
+    assert len(rows) == 3, rows
+    assert {row[0] for row in rows} == {"GLOBAL", "LOCAL", "GROUP"}, rows
+    assert all("PrivateCheck" not in row[1] for row in rows), rows
+    assert ("GROUP", "@test RestrictedCheck @CloverTwo", "cloverchat.test.restricted") in rows, rows
+print("SQLite audit verified after reload and shutdown")
+PY
+fi
+grep -E '\[CloverChat\] (Enabling|Disabling)|\[Redis\] Connected|\[MessageInspector\] Database|Done \(' "$log"
+trap - EXIT
+exec 3>&-

@@ -18,6 +18,10 @@ public final class MessageIdGenerator {
         if (sanitized.isBlank()) {
             return "server";
         }
+        // Both the wire protocol and /cloverchat inspect require an alphanumeric first character.
+        if (!Character.isLetterOrDigit(sanitized.charAt(0))) {
+            sanitized = "s" + sanitized;
+        }
         if (sanitized.length() > 24) {
             return sanitized.substring(0, 24);
         }
