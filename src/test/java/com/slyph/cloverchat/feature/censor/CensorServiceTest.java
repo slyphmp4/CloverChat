@@ -60,6 +60,7 @@ final class CensorServiceTest {
         CensorEngine engine = engine("сука", "блять", "пиздец", "дурак", "хуй", "fuck");
         assertEquals("s**a b***t p****c d***k", engine.censor("suka blyat pizdec durak"));
         assertEquals("Д***k c**a х**й f**k", engine.censor("Дyрak cyka хууй fuсk"));
+        assertEquals("b***t b***t", engine.censor("blуat bliat"));
         assertEquals("b***t p*****s k**y", engine.censor("blyat pizdets khuy"));
     }
 
@@ -156,6 +157,8 @@ final class CensorServiceTest {
         CensorEngine engine = engine("дурак", "сука", "(a+)+$", "fuck");
         String noise = "x.".repeat(15_000);
         assertEquals(noise + " д***к", engine.censor(noise + " дурак"));
+        assertEquals("д" + "*".repeat(202) + "к", engine.censor("д" + "у".repeat(200) + "рак"));
+        assertEquals("x*x", engine("xxx").censor("x x x"));
         assertEquals("а".repeat(8192), engine.censor("а".repeat(8192)));
         assertEquals("", engine.censor(null));
         assertEquals("", engine.censor(""));

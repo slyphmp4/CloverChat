@@ -11,6 +11,7 @@ import java.nio.file.LinkOption;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.LinkedHashSet;
 
 /** Only the bootstrap and reload worker use this class. Never retains an open stream. */
 final class DictionaryLoader {
@@ -63,6 +64,18 @@ final class DictionaryLoader {
             }
             for (String name : settings.files) {
                 units = read(name, bundled, entries, units);
+            }
+            if (!bundled && settings.files.contains("custom.txt")) {
+                if (settings.additionalFiles.size() > 8) throw new IOException("More than 8 additional dictionaries");
+                for (String file : new LinkedHashSet<>(settings.additionalFiles)) {
+                    if (!file.matches("[A-Za-z0-9][A-Za-z0-9_-]{0,47}[.]txt")) {
+                        throw new IOException("Additional dictionaries require simple .txt filenames");
+                    }
+                    for (String builtin : RESOURCES) {
+                        if (file.equalsIgnoreCase(builtin)) throw new IOException("Reserved dictionary name " + file);
+                    }
+                    units = read(file, false, entries, units);
+                }
             }
             if (settings.exceptions) read("exceptions.txt", bundled, whitelist, 0);
         }

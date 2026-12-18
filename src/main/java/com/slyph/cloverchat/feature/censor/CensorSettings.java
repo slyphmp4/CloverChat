@@ -12,6 +12,7 @@ final class CensorSettings {
     final int minimumLength, distance, twoEditsFrom, candidates;
     final List<String> files;
     final List<String> words;
+    final List<String> additionalFiles;
 
     CensorSettings(ConfigurationSection config) {
         enabled = config.getBoolean("censor.enabled", true);
@@ -44,6 +45,7 @@ final class CensorSettings {
         select(config, selected, "english-insults", "en-insults");
         select(config, selected, "custom", "custom");
         files = List.copyOf(selected);
+        additionalFiles = List.copyOf(config.getStringList("censor.dictionaries.additional-files"));
         words = List.copyOf(config.getStringList("censor.words"));
     }
 

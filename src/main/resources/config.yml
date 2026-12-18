@@ -640,6 +640,8 @@ censor:
     english-profanity: true
     english-insults: true
     custom: true
+    # До восьми дополнительных файлов UTF-8 в dictionaries/, например [server.txt].
+    additional-files: []
 
   normalization:
     enabled: true

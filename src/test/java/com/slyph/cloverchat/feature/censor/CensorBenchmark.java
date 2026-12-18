@@ -40,7 +40,7 @@ public final class CensorBenchmark {
             System.out.printf("BENCH compile entries=%d time_us=%d%n", engine.size(), micros);
             UnaryOperator<String> old = m -> LegacyCensor.censorWithPatterns(m, legacy);
             UnaryOperator<String> current = engine::censor;
-            for (int i = 0; i < 3; i++) {
+            for (int i = 0; i < (count == 32 ? 10 : 3); i++) {
                 measure("warm", old, samples, count, 4000, false);
                 measure("warm", current, samples, count, 4000, false);
             }
@@ -49,6 +49,8 @@ public final class CensorBenchmark {
                 measure("1.13", current, samples, count, volume, true);
             }
             String[] stress = { "д.".repeat(128), "а".repeat(256), "x ".repeat(128), "&#aabbcc".repeat(32) };
+            measure("warm", old, stress, count, 1000, false);
+            measure("warm", current, stress, count, 1000, false);
             measure("dense-old", old, stress, count, 1000, true);
             measure("dense-new", current, stress, count, 1000, true);
         }

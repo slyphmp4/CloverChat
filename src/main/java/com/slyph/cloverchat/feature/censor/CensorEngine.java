@@ -15,6 +15,7 @@ final class CensorEngine {
     private final ExceptionEngine exceptions = new ExceptionEngine();
     private final Morphology morphology;
     private final FuzzyMatcher fuzzy;
+    private final boolean uniformWords;
 
     CensorEngine(CensorSettings settings, Iterable<String> entries, Iterable<String> whitelist) {
         this.settings = settings;
@@ -28,6 +29,7 @@ final class CensorEngine {
             }
         }
         morphology = settings.morphology && !index.words.isEmpty() ? new Morphology(index.words) : null;
+        uniformWords = index.words.stream().anyMatch(word -> word.chars().allMatch(c -> c == word.charAt(0)));
         fuzzy = settings.fuzzy && !index.words.isEmpty() ? new FuzzyMatcher(index.words, settings) : null;
     }
 
@@ -66,6 +68,7 @@ final class CensorEngine {
             StringBuilder joined = null;
             boolean hasShortPart = token.word.length() <= 2;
             boolean punctuation = false;
+            boolean uniform = !uniformWords && token.word.length() == 1;
             for (int k = i + 1; k < tokens.size() && k < i + MAX_PARTS && joins > 0; k++) {
                 Token next = tokens.get(k);
                 if (next.word == null || masker.protectedAt(next.start)) break;
@@ -77,7 +80,9 @@ final class CensorEngine {
                 if (joined == null) joined = new StringBuilder(token.word);
                 joined.append(next.word);
                 if (joined.length() > DictionaryIndex.MAX_TERM) break;
-                if (joined.length() < 3 || next.end < value.length() && value.charAt(next.end) == '_') continue;
+                // A stream of identical one-letter fragments cannot match a non-uniform term.
+                uniform &= token.word.equals(next.word);
+                if (uniform || joined.length() < 3 || next.end < value.length() && value.charAt(next.end) == '_') continue;
                 joins--;
                 // Combining segmentation with fuzzy matching would join unrelated chat words.
                 String candidate = joined.toString();
@@ -97,7 +102,12 @@ final class CensorEngine {
             if (cp >= 0 && DictionaryIndex.letter(cp)) {
                 if (start < 0) start = i;
             } else if (start >= 0) {
-                String word = i - start <= 2 * DictionaryIndex.MAX_TERM ? value.substring(start, i) : null;
+                String word = value.substring(start, i);
+                if (word.length() > 2 * DictionaryIndex.MAX_TERM) {
+                    // A long run can still hide a short term. Collapse once in linear time.
+                    if (settings.repeats) word = Transliteration.limitRuns(word, 1);
+                    if (word.length() > 2 * DictionaryIndex.MAX_TERM) word = null;
+                }
                 if (word != null && exceptions.allowed.words.contains(word)) masker.protect(start, i);
                 tokens.add(new Token(start, i, word));
                 start = -1;
@@ -145,14 +155,23 @@ final class CensorEngine {
 
     private boolean direct(String word) {
         if (literalOrForm(word)) return true;
-        if (!Transliteration.hasLatin(word)) return false;
+        if (word.length() < 2 || !Transliteration.hasLatin(word)) return false;
         boolean mixed = Transliteration.hasRussian(word);
         if (settings.visual && (mixed || word.length() >= 4)) {
             String ru = Transliteration.visual(word, true);
             if (ru != word && !Transliteration.hasLatin(ru) && literalOrForm(ru)) return true;
-            if (mixed && literalOrForm(Transliteration.visual(word, false))) return true;
+            if (mixed) {
+                String latin = Transliteration.visual(word, false);
+                if (literalOrForm(latin)) return true;
+                if (latin != word && settings.transliteration && word.length() >= 3
+                        && !exceptions.transliteration.contains(word) && phonetic(latin)) return true;
+            }
         }
         if (!settings.transliteration || word.length() < 3 || exceptions.transliteration.contains(word)) return false;
+        return phonetic(word);
+    }
+
+    private boolean phonetic(String word) {
         String russian = Transliteration.russian(word);
         if (literalOrForm(russian)) return true;
         return (russian.endsWith("т") || russian.endsWith("д") || russian.endsWith("ч"))
@@ -160,6 +179,7 @@ final class CensorEngine {
     }
 
     private boolean literalOrForm(String word) {
+        if (exceptions.allowed.words.contains(word)) return false;
         return index.words.contains(word) || morphology != null
                 && !exceptions.morphology.contains(word) && morphology.contains(word);
     }

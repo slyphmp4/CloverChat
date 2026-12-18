@@ -44,9 +44,25 @@ final class DictionaryLoaderTest {
     }
 
     @Test
+    void additionalFilesAreConfinedAndDeduplicated() throws Exception {
+        YamlConfiguration config = new YamlConfiguration();
+        DictionaryLoader loader = new DictionaryLoader(temp);
+        loader.load(new CensorSettings(config));
+        Files.writeString(temp.resolve("dictionaries/server.txt"), "добавка\n");
+        config.set("censor.dictionaries.additional-files", List.of("server.txt", "server.txt"));
+        assertEquals("д*****а", loader.load(new CensorSettings(config)).censor("добавка"));
+        for (String invalid : List.of("../server.txt", "exceptions.txt", "file.dat", "missing.txt")) {
+            config.set("censor.dictionaries.additional-files", List.of(invalid));
+            assertThrows(IOException.class, () -> loader.load(new CensorSettings(config)));
+        }
+        config.set("censor.dictionaries.custom", false);
+        assertEquals("добавка", loader.load(new CensorSettings(config)).censor("добавка"));
+    }
+
+    @Test
     void defaultCorpusLeavesOrdinaryChatAlone() throws IOException {
         CensorEngine e = new DictionaryLoader(temp).load(new CensorSettings(new YamlConfiguration()));
-        for (String line : List.of("class classic grass glass assignment passion assistance Scunthorpe",
+        for (String line : List.of("class classic grass glass assignment passion assistance Scunthorpe hue",
                 "Switch the clock, place a block, build a bridge and check the chest",
                 "Can you pitch a tent where the birch trees grow? My shirt is white.",
                 "The witch is fishing for rocks, socks, clocks and locks",

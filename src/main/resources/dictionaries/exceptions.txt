@@ -81,6 +81,8 @@ fuzzy:flying
 fuzzy:tracking
 fuzzy:stacking
 translit:her
+translit:hue
+translit:hues
 translit:hero
 translit:heck
 translit:more

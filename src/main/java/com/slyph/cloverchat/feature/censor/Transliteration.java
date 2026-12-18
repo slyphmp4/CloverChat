@@ -3,7 +3,7 @@ package com.slyph.cloverchat.feature.censor;
 /** Fixed passes only. Never enumerate combinations of ambiguous letters. */
 final class Transliteration {
     private static final String LATIN = "abcdefghijklmnopqrstuvwxyz";
-    private static final String SOUNDS = "абкдефгхийклмнопкрстуввхыз";
+    private static final String SOUNDS = "абцдефгхийклмнопкрстуввхыз";
     private static final String LOOKS = "abcehkmoptxy";
     private static final String CYRILLIC = "авсенкмортху";
     private static final String[] PAIRS = {"shch", "sch", "zh", "kh", "ch", "sh", "ts", "yo", "yu", "ya", "ye", "ja", "ju", "jo", "iy", "yy"};
@@ -64,14 +64,14 @@ final class Transliteration {
                 out.append(PAIR_SOUNDS.charAt(pair));
                 i += PAIRS[pair].length();
             } else {
-                if (ch == 'c') out.append('ц');
-                else if (ch == 'y' && i == word.length() - 1 && i > 0 && "auoe".indexOf(word.charAt(i - 1)) >= 0) out.append('й');
+                if (ch == 'y' && i == word.length() - 1 && i > 0 && "auoe".indexOf(word.charAt(i - 1)) >= 0) out.append('й');
                 else out.append(SOUNDS.charAt(index));
                 i++;
             }
         }
         String result = out.toString();
         if (result.equals("хуи") && !word.endsWith("и")) return "хуй";
+        if (result.equals("блиат") || result.equals("блиад")) return "бля" + result.charAt(4);
         return result;
     }
 
