@@ -1,0 +1,22 @@
+# Adapted from LDNOOBW, © 2012–2020 Shutterstock, Inc. (CC BY 4.0).
+# Selected, regrouped and expanded for CloverChat. See dictionaries/NOTICE.txt in the JAR.
+arsehole
+asshole
+assmunch
+bastard
+bitch
+bitches
+bitching
+cocksucker
+dickhead
+douchebag
+dumbass
+idiot
+jackass
+moron
+scumbag
+shithead
+slut
+wanker
+whore
+piece of shit

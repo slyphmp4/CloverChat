@@ -15,6 +15,8 @@ mkdir -p "$root/plugins/CloverChat"
 cp build/libs/CloverChat.jar "$root/plugins/CloverChat.jar"
 cat > "$root/plugins/CloverChat/config.yml" <<EOF
 language: en
+censor:
+  words: [LegacyRule]
 update-checker:
   enabled: false
 local-chat:
@@ -115,7 +117,15 @@ if [[ $version == 26.4 ]]; then
       exit 1
     fi
   fi
+  dict="$root/plugins/CloverChat/dictionaries"
+  for file in ru-profanity ru-rude ru-insults en-profanity en-insults custom exceptions; do
+    test -s "$dict/$file.txt"
+  done
+  wait_for '[Censor] Activated' 1 10
   python3 -u scripts/chat-smoke.py
+  printf 'CloverReload\nAllowedRule\n' >> "$dict/custom.txt"
+  printf 'AllowedRule\n' >> "$dict/exceptions.txt"
+  cp "$dict/custom.txt" "$root/expected-custom.txt"
   # A malformed localization on the disposable server must survive a reload unchanged.
   lang="$root/plugins/CloverChat/langs/en"
   printf 'malformed: [\n' > "$root/invalid.yml"
@@ -129,6 +139,8 @@ if [[ $version == 26.4 ]]; then
   cmp "$root/invalid.yml" "$lang/hovers.yml"
   cmp "$root/messages-before.yml" "$lang/messages.yml"
   echo "Localization files preserved after reload"
+  wait_for '[Censor] Activated' 2 15
+  cmp "$root/expected-custom.txt" "$dict/custom.txt"
   # With a 60-second flush interval these 11 rows must span two batches on reload.
   if [[ $db_mode == REMOTE ]]; then
     docker exec -e MYSQL_PWD=fixture-only cloverchat-mysql mysql --default-character-set=utf8mb4 -uclover -NB -r cloverchat \
@@ -151,12 +163,13 @@ else:
 assert len(rows) == 11, rows
 assert {row[1] for row in rows if row[1].startswith('AuditBatch')} == {f'AuditBatch{n}' for n in range(8)}, rows
 assert {row[0] for row in rows} == {"GLOBAL", "LOCAL", "GROUP"}, rows
-assert ("GLOBAL", "!GlobalCheck 🍀", "") in rows, rows
+assert ("GLOBAL", "!GlobalCheck 🍀 pizdec", "") in rows, rows
 assert all("PrivateCheck" not in row[1] for row in rows), rows
-assert ("GROUP", "@test RestrictedCheck @CloverTwo", "cloverchat.test.restricted") in rows, rows
+assert ("GROUP", "@test RestrictedCheck @CloverTwo б.л.я.т.ь", "cloverchat.test.restricted") in rows, rows
 backups = [json.loads(line) for f in (plugin / "backups/message-inspector").glob("*.jsonl")
            for line in f.read_text().splitlines()]
 assert sorted(entry["message_raw"] for entry in backups) == sorted(row[1] for row in rows), backups
+assert any("pizdec" in entry["message_raw"] and "p****c" in entry["message_final"] for entry in backups)
 global_id, = [entry["message_id"] for entry in backups if entry["chat_mode"] == "GLOBAL"]
 (root / "inspect-id").write_text(global_id)
 print(sys.argv[2], "audit and JSONL backup verified after reload")
@@ -166,6 +179,14 @@ PY
   wait_for 'Raw:' 1 15
   grep -Eq 'Raw:.*!GlobalCheck 🍀' "$log"
   echo "Message Inspector verified through the server console"
+  wait_for 'Final:' 1 10
+  grep -F 'Final:' "$log" | grep -Fq 'p****c'
+  # A subsequent malformed file must retain the successful custom snapshot.
+  printf '\303\050' > "$dict/custom.txt"
+  printf 'cloverchatreload confirm\n' >&3
+  wait_for '[Censor] Reload rejected. Previous rules retained.' 1 15
+  wait_for '[Redis] Connected: STANDALONE' 3 30
+  python3 -u scripts/chat-smoke.py --reloaded
 fi
 printf 'stop\n' >&3
 wait "$pid"

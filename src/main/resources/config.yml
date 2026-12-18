@@ -632,14 +632,46 @@ leave-message:
 
 censor:
   enabled: true
+  dictionaries:
+    enabled: true
+    russian-profanity: true
+    russian-rude: false
+    russian-insults: true
+    english-profanity: true
+    english-insults: true
+    custom: true
+    # До восьми дополнительных файлов UTF-8 в dictionaries/, например [server.txt].
+    additional-files: []
 
-  # Слова-исключения для цензуры
-  # Проверка идет по отдельным словам
-  words:
-    - "херня"
-    - "хрен"
-    - "дурак"
-    - "дура"
+  normalization:
+    enabled: true
+    unicode: true
+    case-insensitive: true
+    confusables: true
+    invisible-characters: true
+    repeated-characters: true
+    separated-characters: true
+    minecraft-formatting: true
+
+  transliteration:
+    enabled: true
+  morphology:
+    enabled: true
+  fuzzy-matching:
+    enabled: true
+    # Для обоих слов. Вторую правку можно включить только для длинных слов.
+    min-word-length: 5
+    max-edit-distance: 1
+    two-edits-from: 10
+    max-candidates: 32
+  exceptions:
+    enabled: true
+  masking:
+    enabled: true
+
+  # Дополнительные слова и фразы. Прежние списки продолжают работать.
+  # Файлы в dictionaries/ перечитываются по /cloverchatreload confirm.
+  words: []
 
 # ----------------------------
 # Ваши заметки (CENSOR)

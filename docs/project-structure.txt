@@ -9,6 +9,7 @@ CloverChat/
     .gitignore
     build.gradle
     docs/
+        advanced-censor.md
         minecraft-26.3.md
         minecraft-26.4.md
         project-structure.txt
@@ -26,6 +27,7 @@ CloverChat/
         cardboard-smoke.sh
         chat-smoke.py
         paper-smoke.sh
+        purpur-smoke.sh
         redis-fixture.sh
         server-smoke.sh
     settings.gradle
@@ -52,7 +54,17 @@ CloverChat/
                                     ChatCacheService.java
                                     PlaceholderValueCache.java
                                 censor/
+                                    CensorEngine.java
                                     CensorService.java
+                                    CensorSettings.java
+                                    DictionaryIndex.java
+                                    DictionaryLoader.java
+                                    ExceptionEngine.java
+                                    FuzzyMatcher.java
+                                    MessageMasker.java
+                                    Morphology.java
+                                    Transliteration.java
+                                    UnicodeNormalizer.java
                                 headmessage/
                                     HeadMessagePolicy.java
                                     HeadMessageService.java
@@ -91,6 +103,16 @@ CloverChat/
             resources/
                 auto-messages.yml
                 config.yml
+                dictionaries/
+                    CC-BY-4.0.txt
+                    custom.txt
+                    en-insults.txt
+                    en-profanity.txt
+                    exceptions.txt
+                    NOTICE.txt
+                    ru-insults.txt
+                    ru-profanity.txt
+                    ru-rude.txt
                 langs/
                     de/
                         hovers.yml
@@ -117,7 +139,11 @@ CloverChat/
                                     BoundedTtlCacheTest.java
                                     PlaceholderValueCacheTest.java
                                 censor/
+                                    CensorBenchmark.java
                                     CensorServiceTest.java
+                                    DictionaryLoaderTest.java
+                                    FuzzyMatcherTest.java
+                                    LegacyCensor.java
                                 headmessage/
                                     HeadMessagePolicyTest.java
                                 messageinspect/
