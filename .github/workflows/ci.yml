@@ -92,6 +92,28 @@ jobs:
           ./gradlew dependencies --configuration runtimeClasspath --no-daemon --dependency-verification=strict \
             > build/libs/CloverChat-dependencies.txt
 
+      - name: Review pinned runtime license metadata for the censor update
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+          import xml.etree.ElementTree as ET
+          cache = Path.home()/'.gradle/caches/modules-2/files-2.1'
+          def licenses(g,n,v,depth=0):
+              if depth>4: return []
+              p=next((cache/g/n/v).glob('*/*.pom'),None)
+              if not p: return []
+              pom=ET.parse(p)
+              rows=[e.text for e in pom.findall('{*}licenses/{*}license/{*}name')]
+              if rows: return rows
+              parent=pom.find('{*}parent')
+              if parent is None:return []
+              return licenses(*(parent.findtext('{*}'+k) for k in ('groupId','artifactId','version')),depth+1)
+          for line in Path('gradle.lockfile').read_text().splitlines():
+              if 'runtimeClasspath' in line:
+                  name=line.split('=')[0]
+                  print('LICENSE',name,licenses(*name.split(':')))
+          PY
+
       - name: Test counts
         run: |
           python3 - <<'PY'

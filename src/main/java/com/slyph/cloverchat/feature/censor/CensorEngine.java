@@ -76,7 +76,18 @@ final class CensorEngine {
                 if (gap < 0) break;
                 punctuation |= gap > 0;
                 hasShortPart |= next.word.length() <= 2;
-                if (!punctuation && !hasShortPart) break;
+                if (!punctuation && !hasShortPart) {
+                    // A clean split such as "пиз дец" needs a literal dictionary hit.
+                    // Avoid expanding two ordinary words into a family of near matches.
+                    if (k == i + 1 && (next.end == value.length() || value.charAt(next.end) != '_')) {
+                        String literal = token.word + next.word;
+                        joins--;
+                        if (index.words.contains(literal) && !exceptions.allowed.words.contains(literal)) {
+                            masker.match(token.start, next.end);
+                        }
+                    }
+                    break;
+                }
                 if (joined == null) joined = new StringBuilder(token.word);
                 joined.append(next.word);
                 if (joined.length() > DictionaryIndex.MAX_TERM) break;

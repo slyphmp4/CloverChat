@@ -72,6 +72,8 @@ final class CensorServiceTest {
         assertEquals("д*****к", engine.censor("дууурак"));
         assertEquals("a******e", engine.censor("assshole"));
         assertEquals("д***к", engine.censor("ду рак"));
+        assertEquals("п****ц", engine("пиздец").censor("пиз дец"));
+        assertEquals("да рак", engine.censor("да рак"));
     }
 
     @Test

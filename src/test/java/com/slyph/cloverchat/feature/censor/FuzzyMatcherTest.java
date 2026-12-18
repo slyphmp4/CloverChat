@@ -3,8 +3,13 @@ package com.slyph.cloverchat.feature.censor;
 import org.junit.jupiter.api.Test;
 
 import java.util.Random;
+import java.util.LinkedHashSet;
+import java.util.Set;
+
+import org.bukkit.configuration.file.YamlConfiguration;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 final class FuzzyMatcherTest {
     @Test
@@ -19,6 +24,23 @@ final class FuzzyMatcherTest {
                 assertEquals(distance <= limit, FuzzyMatcher.within(first, second, limit, rows));
             }
         }
+    }
+
+    @Test
+    void collisionBucketsAndPerMessageWorkAreBounded() {
+        Set<String> terms = new LinkedHashSet<>();
+        for (int cp = 0x410; cp < 0x450; cp++) terms.add("prefix" + (char) cp);
+        YamlConfiguration config = new YamlConfiguration();
+        config.set("censor.fuzzy-matching.max-candidates", 1);
+        FuzzyMatcher matcher = new FuzzyMatcher(terms, new CensorSettings(config));
+        FuzzyMatcher.Budget budget = new FuzzyMatcher.Budget();
+        // All candidate terms share a deletion key. Only one DP call is permitted per token.
+        int before = budget.comparisons;
+        matcher.matches("prefixz", budget);
+        assertEquals(1, before - budget.comparisons);
+        for (int i = 0; i < 2048; i++) matcher.matches("prefixz", budget);
+        assertTrue(budget.signatures >= -1 && budget.visits >= -1 && budget.comparisons >= -1);
+        assertTrue(budget.signatures <= 0 || budget.visits <= 0 || budget.comparisons <= 0);
     }
 
     private static int reference(int[] a, int[] b) {

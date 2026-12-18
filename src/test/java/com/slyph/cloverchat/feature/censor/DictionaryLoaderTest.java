@@ -75,6 +75,26 @@ final class DictionaryLoaderTest {
     }
 
     @Test
+    void eachCategoryIsIndependentAndLegacyWordsRemainAvailable() throws Exception {
+        DictionaryLoader loader = new DictionaryLoader(temp);
+        String[] flags = {"russian-profanity", "russian-rude", "russian-insults",
+                "english-profanity", "english-insults", "custom"};
+        String[] probes = {"пиздец", "хрен", "дурак", "fuck", "moron", "шаблон"};
+        YamlConfiguration config = new YamlConfiguration();
+        config.set("censor.words", List.of("наследие"));
+        loader.load(new CensorSettings(config));
+        Files.writeString(temp.resolve("dictionaries/custom.txt"), "шаблон\n");
+        for (int selected = 0; selected < flags.length; selected++) {
+            for (int i = 0; i < flags.length; i++) config.set("censor.dictionaries." + flags[i], i == selected);
+            CensorEngine engine = loader.load(new CensorSettings(config));
+            for (int i = 0; i < flags.length; i++) {
+                assertEquals(i == selected, !engine.censor(probes[i]).equals(probes[i]), flags[i]);
+            }
+            assertEquals("н******е", engine.censor("наследие"));
+        }
+    }
+
+    @Test
     void invalidFilesNeverReplaceWorkingRulesAndRapidReloadsCoalesce() throws Exception {
         YamlConfiguration config = new YamlConfiguration();
         config.set("censor.words", List.of("старый"));
