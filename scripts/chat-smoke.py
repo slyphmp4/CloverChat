@@ -35,7 +35,7 @@ class Client:
         self.name = name
         self.ready = asyncio.Event()
         self.messages = []
-        self.sounds = 0
+        self.mention_sounds = 0
 
     def send(self, packet_id, payload=b""):
         body = varint(packet_id) + payload
@@ -103,7 +103,12 @@ class Client:
                 elif kind in (34, 67, 125):
                     self.messages.append(data)
                 elif kind in (119, 120):
-                    self.sounds += 1
+                    # The fixture uses an unregistered key, so the sound is sent by name.
+                    # Ambient and entity sounds have no bearing on the chat assertions.
+                    if string("cloverchat:ci_mention") in data:
+                        self.mention_sounds += 1
+                    else:
+                        print(self.name, "unrelated sound", kind, data[:48].hex())
         finally:
             self.writer.close()
 
@@ -121,15 +126,15 @@ async def exercise():
         clients = [group.create_task(c.run()) for c in (one, two)]
         await asyncio.gather(one.ready.wait(), two.ready.wait())
         await asyncio.sleep(1)
-        sounds = two.sounds
         one.chat("LocalCheck @CloverTwo")
         one.chat("!GlobalCheck 🍀")
-        await asyncio.sleep(1)
-        assert two.sounds > sounds, "A delivered mention did not play a sound"
-        sounds = two.sounds
+        for _ in range(50):
+            if two.mention_sounds and two.count(b"GlobalCheck"):
+                break
+            await asyncio.sleep(0.1)
+        assert two.mention_sounds == 1, ("Delivered mention sound count", two.mention_sounds)
         one.chat("@test RestrictedCheck @CloverTwo")
         await asyncio.sleep(1)
-        assert two.sounds == sounds, "A hidden group mention played a sound"
         one.send(7, string("m CloverTwo PrivateCheck"))
         one.send(7, string("m CloverTwo CooldownCheck"))
         await asyncio.sleep(1)
@@ -145,6 +150,8 @@ async def exercise():
             await asyncio.sleep(0.15)
         await asyncio.sleep(0.5)
         assert one.count(b"AuditBatch") == two.count(b"AuditBatch") == 8
+        assert two.mention_sounds == 1, "A hidden group mention played a sound"
+        assert two.count(b"RestrictedCheck") == 0, "Restricted chat was visible"
         for task in clients:
             task.cancel()
     print("Chat delivery, access, mentions, private messages and cooldown verified")

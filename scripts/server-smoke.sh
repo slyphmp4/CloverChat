@@ -19,6 +19,8 @@ update-checker:
   enabled: false
 local-chat:
   radius: 128
+mention:
+  sound: "cloverchat:ci_mention"
 group-chat:
   enabled: true
   channels:
