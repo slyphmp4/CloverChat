@@ -40,4 +40,14 @@ final class CensorServiceTest {
                 )
         );
     }
+
+    @Test
+    void checksVisibleBoundariesAndPreservesSurroundingFormatting() {
+        var patterns = CensorService.compilePatterns(List.of("дурак", "тест"));
+        assertEquals("&cд***к&r &ab12efт**т д***к", CensorService.censorWithPatterns(
+                "&cдурак&r &ab12efтест д&112233урак", patterns));
+        assertEquals("т**т д***к", CensorService.censorWithPatterns("тест ду\u200Bрак", patterns));
+        assertEquals("полу&cдурак", CensorService.censorWithPatterns("полу&cдурак", patterns));
+        assertEquals("д&112233урак", CensorService.censorWithPatterns("д&112233урак", patterns, false));
+    }
 }

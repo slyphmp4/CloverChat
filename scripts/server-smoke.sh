@@ -43,6 +43,7 @@ EOF
 printf 'eula=true\n' > "$root/eula.txt"
 cat > "$root/server.properties" <<'EOF'
 online-mode=false
+white-list=true
 enforce-secure-profile=false
 server-ip=127.0.0.1
 server-port=25565
@@ -50,6 +51,13 @@ network-compression-threshold=-1
 view-distance=2
 simulation-distance=2
 difficulty=peaceful
+EOF
+# Offline UUIDs for the only two test clients on the loopback interface.
+cat > "$root/whitelist.json" <<'EOF'
+[
+  {"uuid":"455890f5-44f7-3f63-8f52-2aa8027144de","name":"CloverOne"},
+  {"uuid":"5757094a-4b7c-3f01-92a4-10f9c8e7cea1","name":"CloverTwo"}
+]
 EOF
 log="$root/server.log"
 mkfifo "$root/console-in"

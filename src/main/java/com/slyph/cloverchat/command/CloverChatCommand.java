@@ -9,9 +9,15 @@ import org.bukkit.entity.Player;
 
 import java.util.Arrays;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
+import java.util.function.UnaryOperator;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 
 public final class CloverChatCommand implements CommandExecutor {
+
+    private static final Pattern AUDIT_FIELD = Pattern.compile("%[a-z_]+%");
 
     private final CloverChatPlugin plugin;
 
@@ -26,7 +32,7 @@ public final class CloverChatCommand implements CommandExecutor {
             return true;
         }
 
-        String subcommand = args[0].toLowerCase();
+        String subcommand = args[0].toLowerCase(Locale.ROOT);
         if (!subcommand.equals("inspect")) {
             sendList(sender, senderAsPlayer(sender), readList("inspect-messages.usage", fallbackUsage()));
             return true;
@@ -66,6 +72,9 @@ public final class CloverChatCommand implements CommandExecutor {
     }
 
     private void onInspectLoaded(CommandSender sender, ChatMessageAuditRecord record) {
+        if (!sender.hasPermission("cloverchat.command.inspect") || !plugin.messageAuditService().isEnabled()) {
+            return;
+        }
         if (record == null) {
             sendList(sender, senderAsPlayer(sender), readList("inspect-messages.not-found", fallbackNotFound()));
             return;
@@ -127,12 +136,25 @@ public final class CloverChatCommand implements CommandExecutor {
             Map<String, String> placeholders
     ) {
         for (String line : lines) {
-            String replaced = plugin.applyPlaceholders(context, line);
-            for (Map.Entry<String, String> entry : placeholders.entrySet()) {
-                replaced = replaced.replace(entry.getKey(), entry.getValue());
-            }
+            String replaced = renderLine(line, placeholders, part -> plugin.applyPlaceholders(context, part));
             sender.sendMessage(plugin.deserializeColored(replaced));
         }
+    }
+
+    // Recorded fields win over viewer-specific PlaceholderAPI expansions. Never evaluate
+    // stored player text as another template, regardless of map iteration order.
+    static String renderLine(String line, Map<String, String> fields, UnaryOperator<String> expand) {
+        Matcher matcher = AUDIT_FIELD.matcher(line);
+        StringBuilder result = new StringBuilder();
+        int offset = 0;
+        while (matcher.find()) {
+            String value = fields.get(matcher.group());
+            if (value != null) {
+                result.append(expand.apply(line.substring(offset, matcher.start()))).append(value);
+                offset = matcher.end();
+            }
+        }
+        return result.append(expand.apply(line.substring(offset))).toString();
     }
 
     private List<String> fallbackUsage() {
